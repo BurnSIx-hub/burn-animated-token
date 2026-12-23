@@ -1,3 +1,5 @@
+import { GLSL as EFFECTS, defines } from "./effects.mjs";
+
 /** Builds the shader of a live token. Only the parts the character has are compiled in. */
 export const VERTEX = `#version 300 es
 precision highp float;
@@ -16,6 +18,7 @@ void main() {
  */
 const HEAD = `
 precision highp float;
+precision highp int;
 in vec2 vUv;
 out vec4 color;
 uniform sampler2D image;
@@ -152,7 +155,8 @@ vec4 cape(vec2 p) {
 uniform sampler2D paintMaskA, paintMaskB; // how much each of the five painted areas moves here
 uniform vec4 paintArrow[5]; // root, direction from the root to the tip
 uniform vec4 paintMove[5]; // reach, turn, 1 / length, 1 for cloth
-vec4 paint(vec2 p) {
+/** How far the paint moves this point. */
+vec2 sway(vec2 p) {
   vec2 u = (p + 0.5) / size, d = vec2(0.0);
   vec3 a = textureLod(paintMaskA, u, 0.0).rgb, b = textureLod(paintMaskB, u, 0.0).rgb;
   float weight[5] = float[5](a.r, a.g, a.b, b.r, b.g);
@@ -166,10 +170,10 @@ vec4 paint(vec2 p) {
       ? side * (0.75 * sin(w - along / 130.0) + 0.3 * sin(2.0 * w - along / 70.0 + across / 60.0)) + arrow.zw * 0.3 * sin(w - along / 130.0 + 1.3)
       : side * (0.8 * sin(w - along / 95.0) + 0.28 * sin(2.0 * w - along / 46.0 + across / 40.0)) + arrow.zw * 0.22 * sin(w - along / 95.0 + 1.3));
   }
-  return cape(p - d);
+  return d;
 }
 #else
-#define paint cape
+#define sway(p) vec2(0.0)
 #endif
 
 #ifdef HELD
@@ -185,12 +189,18 @@ void main() {
   vec2 h = at(p, heldBox);
   if (inside(h)) d *= 1.0 - textureLod(heldMap, h, 0.0).r;
 #endif
-  color = paint(p + inhale * d);
+  p += inhale * d;
+  vec2 from = p - sway(p);
+  color = cape(from);
+#ifdef EFFECTS
+  color = effects(color, p, from);
+#endif
 }`;
 
-export const PARTS = ["patch", "hair", "fringe", "tail", "drop", "cape", "paint", "held"];
+export const PARTS = ["patch", "hair", "fringe", "tail", "drop", "cape", "paint", "effects", "held"];
 
 /** @param {object} data  The contents of a .live.json file */
 export const fragment = (data) => `#version 300 es
 ${PARTS.filter((part) => data[part]).map((part) => `#define ${part.toUpperCase()}`).join("\n")}
-${HEAD}${HAIR}${REST}`;
+${defines(data.effects?.kinds ?? data.effects?.parts.map((part) => part.kind) ?? [])}
+${HEAD}${HAIR}${EFFECTS}${REST}`;

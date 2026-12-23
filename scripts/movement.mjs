@@ -1,4 +1,6 @@
-import { Baker, guessArrow } from "./bake.mjs";
+import { Baker, blur, guessArrow } from "./bake.mjs";
+import { EFFECTS, KINDS, isEffect, spread } from "./effects.mjs";
+import { PACKED } from "./art.mjs";
 
 export const AREAS = 5; // as many as the shader takes
 export const SIDE = 2048; // longest side of any picture in the units of a .live.json file
@@ -15,7 +17,7 @@ function sheet(width, height) {
   return canvas.getContext("2d", { willReadFrequently: true });
 }
 
-/** Everything the user sets for one token: painted areas, what stands still, breathing. */
+/** Everything the user sets for one token: painted areas, what stands still, breathing, effects. */
 export class Movement {
   /**
    * @param {HTMLCanvasElement} picture
@@ -23,10 +25,10 @@ export class Movement {
    */
   static async create(picture, saved) {
     const movement = new Movement(picture, saved);
-    if (saved?.paint) {
-      await movement.#restore(saved.paint).catch((error) => {
+    for (const part of ["paint", "effects"]) {
+      if (saved?.[part]) await movement.#restore(part, saved[part]).catch((error) => {
         console.warn("burn-animated-token | The paint is damaged:", error);
-        movement.lost = true;
+        movement.lost.add(part);
       });
     }
     movement.bake();
@@ -48,15 +50,16 @@ export class Movement {
     this.figure = this.#measure();
     this.breath = { ...(saved?.breath ?? this.#guessBreath()) };
     this.areas = [];
+    this.effects = [];
     this.guard = this.#blank();
-    this.pixels = [0, 1].map(() => new Uint8Array(this.width * this.height * 4).fill(255));
+    this.pixels = [0, 1, 2, 3].map(() => new Uint8Array(this.width * this.height * 4).fill(255));
     this.textures = this.pixels.map((pixels) => PIXI.BaseTexture.fromBuffer(pixels, this.width, this.height,
       { alphaMode: PIXI.ALPHA_MODES.NPM, mipmap: PIXI.MIPMAP_MODES.OFF, scaleMode: PIXI.SCALE_MODES.LINEAR }));
   }
 
   #past = [];
   changed = false;
-  lost = false; // there was paint, but it could not be read
+  lost = new Set(); // there was paint, but it could not be read
 
   #blank() { return { raw: new Uint8Array(this.width * this.height), soft: null, dirty: true }; }
 
@@ -91,8 +94,9 @@ export class Movement {
     return { rise: 7 * k, wide: 4 * k, top: chest - 130 * k, belt, cx, chest, spread: [200 * k, 110 * k], rate: 1 };
   }
 
-  async #restore({ parts, draft }) {
+  async #restore(name, { parts, draft }) {
     const read = async (url) => {
+      if (!PACKED.test(url)) throw new Error("not a picture");
       const image = new Image();
       image.src = url;
       await image.decode();
@@ -102,14 +106,14 @@ export class Movement {
     };
     const sheets = [await read(draft.A), await read(draft.B)];
     const channel = (n) => Uint8Array.from(this.solid, (_, i) => sheets[(n / 3) | 0][i * 4 + n % 3]);
-    this.areas = parts.map((part, i) => ({ ...structuredClone(part), ...this.#blank(), raw: channel(i) }));
-    this.guard.raw = channel(AREAS);
+    this[name === "paint" ? "areas" : "effects"] = parts.map((part, i) => ({ ...structuredClone(part), ...this.#blank(), raw: channel(i) }));
+    if (name === "paint") this.guard.raw = channel(AREAS);
   }
 
   /** Remember how everything was, right before a change. */
   mark() {
     const copy = ({ raw, ...rest }) => ({ ...rest, raw: raw.slice(), dirty: true });
-    this.#past.push({ areas: this.areas.map(copy), guard: copy(this.guard), breath: structuredClone(this.breath) });
+    this.#past.push({ areas: this.areas.map(copy), effects: this.effects.map(copy), guard: copy(this.guard), breath: structuredClone(this.breath) });
     if (this.#past.length > UNDO) this.#past.shift();
     this.changed = true;
   }
@@ -122,6 +126,12 @@ export class Movement {
   }
 
   add(kind) {
+    if (Object.hasOwn(KINDS, kind)) {
+      if (this.effects.length >= EFFECTS) return null;
+      const effect = { kind, colour: null, reach: 1, speed: 1, scale: 1, behind: false, ...this.#blank() };
+      this.effects.push(effect);
+      return effect;
+    }
     if (this.areas.length >= AREAS) return null;
     const area = { kind, ...START[kind], root: [0, 0], tip: [0, 1], auto: true, ...this.#blank() };
     this.areas.push(area);
@@ -130,12 +140,13 @@ export class Movement {
 
   remove(area) {
     this.areas = this.areas.filter((a) => a !== area);
+    this.effects = this.effects.filter((a) => a !== area);
     this.guard.dirty = true; // the masks have to be put together again
   }
 
-  /** One touch of the brush. A pixel belongs to one area only, so new paint takes it from the others. */
+  /** One touch of the brush. A pixel moves with one area only, so new paint takes it from the others. Effects may overlap anything. */
   dab(area, x, y, radius, erase = false) {
-    const { width, height } = this, all = [...this.areas, this.guard];
+    const { width, height } = this, all = isEffect(area) ? [area] : [...this.areas, this.guard];
     x = x / CELL - 0.5; y = y / CELL - 0.5; radius /= CELL;
     for (let j = Math.max(0, Math.floor(y - radius)); j <= Math.min(height - 1, Math.ceil(y + radius)); j++) {
       for (let i = Math.max(0, Math.floor(x - radius)); i <= Math.min(width - 1, Math.ceil(x + radius)); i++) {
@@ -151,16 +162,23 @@ export class Movement {
     }
   }
 
-  empty(area) { return !area.raw.some((v, i) => v > 127 && this.solid[i] > 0.25); }
+  /** Paint the whole figure at once. What is painted outside it stays. */
+  fill(area) {
+    area.raw = Uint8Array.from(this.solid, (v, i) => v > 0.5 ? 255 : area.raw[i]);
+    area.dirty = true;
+  }
+
+  empty(area) { return !area.raw.some((v, i) => v > 127 && (isEffect(area) || this.solid[i] > 0.25)); }
 
   /** Recalculate what has changed and hand it to the video card. */
   bake() {
-    const all = [...this.areas, this.guard];
+    const all = [...this.areas, ...this.effects, this.guard];
     if (!all.some((a) => a.dirty)) return false;
     for (const area of all) {
       if (!area.dirty) continue;
       const paint = Float32Array.from(area.raw, (v) => v / 255);
       if (area === this.guard) area.soft = this.baker.guard(paint);
+      else if (isEffect(area)) area.soft = spread(paint, this.width, this.height, area, blur);
       else {
         // The stronger the sway, the wider the soft edge: otherwise the picture would fold there
         area.soft = this.baker.soften(paint, Math.max(2.5, Math.round(area.reach * 0.9 / CELL * 2) / 2));
@@ -172,6 +190,10 @@ export class Movement {
     for (let n = 0; n < 6; n++) {
       const pixels = this.pixels[(n / 3) | 0], soft = this.areas[n]?.soft, { soft: guard } = this.guard;
       for (let i = 0, at = n % 3; i < guard.length; i++, at += 4) pixels[at] = soft ? Math.round(255 * soft[i] * (1 - guard[i])) : 0;
+    }
+    for (let n = 0; n < EFFECTS; n++) {
+      const pixels = this.pixels[2 + ((n / 3) | 0)], soft = this.effects[n]?.soft;
+      for (let i = 0, at = n % 3, all = this.width * this.height; i < all; i++, at += 4) pixels[at] = soft ? Math.round(255 * soft[i]) : 0;
     }
     for (const texture of this.textures) texture.update();
     return true;
@@ -186,17 +208,27 @@ export class Movement {
 
   /** Contents of the .live.json file. Movement made in other ways stays as it was. */
   toJSON() {
-    for (const area of this.areas.filter((a) => this.empty(a))) this.remove(area);
+    for (const area of [...this.areas, ...this.effects].filter((a) => this.empty(a))) this.remove(area);
     this.bake();
-    const { paint, ...rest } = this.saved ?? { format: 1, size: this.size, loop: 4 };
+    const { paint, effects, ...rest } = this.saved ?? { format: 1, size: this.size, loop: 4 };
     const data = { ...rest, breath: this.breath };
-    if (!this.areas.length) return this.lost ? { ...data, paint } : data; // until it is painted anew, the old one still works
-    const raw = [0, 1, 2, 3, 4].map((n) => this.areas[n]?.raw).concat(this.guard.raw);
-    data.paint = {
-      parts: this.areas.map(({ kind, reach, speed, root, tip, auto }) => ({ kind, reach, speed, root, tip, auto })),
-      layers: { MaskA: this.#pack((c, i) => this.pixels[0][i * 4 + c]), MaskB: this.#pack((c, i) => this.pixels[1][i * 4 + c]) },
+    // Paint that could not be read still works until there is a new one
+    if (this.areas.length) data.paint = this.#layers(this.areas.map(({ kind, reach, speed, root, tip, auto }) => ({ kind, reach, speed, root, tip, auto })),
+      0, [0, 1, 2, 3, 4].map((n) => this.areas[n]?.raw).concat(this.guard.raw));
+    else if (this.lost.has("paint")) data.paint = paint;
+    if (this.effects.length) data.effects = this.#layers(this.effects.map(({ kind, colour, reach, speed, scale, behind }) => ({ kind, colour, reach, speed, scale, behind })),
+      2, this.effects.map((effect) => effect.raw));
+    else if (this.lost.has("effects")) data.effects = effects;
+    return data;
+  }
+
+  /** Six masks as two pictures for the shader and two more, not softened, to go on painting. */
+  #layers(parts, first, raw) {
+    const baked = this.pixels.slice(first, first + 2);
+    return {
+      parts,
+      layers: { MaskA: this.#pack((c, i) => baked[0][i * 4 + c]), MaskB: this.#pack((c, i) => baked[1][i * 4 + c]) },
       draft: { A: this.#pack((c, i) => raw[c]?.[i] ?? 0), B: this.#pack((c, i) => raw[3 + c]?.[i] ?? 0) }
     };
-    return data;
   }
 }

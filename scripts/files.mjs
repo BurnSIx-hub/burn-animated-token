@@ -1,5 +1,6 @@
 import { LiveArt } from "./art.mjs";
-import { SIDE } from "./movement.mjs";
+import { EFFECTS, isEffect } from "./effects.mjs";
+import { AREAS, SIDE } from "./movement.mjs";
 
 export const LIVE = /\.live\.webp(?=$|\?)/i;
 const SPARE = "animated-tokens"; // for pictures whose own folder is not ours to write to
@@ -50,16 +51,27 @@ async function fingerprint(src) {
   return `${bytes.length}-${(hash >>> 0).toString(36)}`;
 }
 
-/** Movement saved earlier. A damaged file is as good as none, but one from a newer version must not be overwritten. */
+/**
+ * Movement saved earlier. A damaged file gives what can still be read, one from a newer version must not be overwritten.
+ * @returns {Promise<{data: object|null, damaged: boolean}>}
+ */
 async function readMovement(path) {
   const text = await (await read(path))?.text();
-  if (!text) return null;
+  if (text === undefined) return { data: null, damaged: false };
   let data;
   try { data = JSON.parse(text); } catch { /* checked below */ }
-  if (data?.format > LiveArt.FORMAT) throw new Error(game.i18n.localize("BLT.Editor.newer"));
-  if (data?.format === LiveArt.FORMAT && LiveArt.sound(data)) return data;
+  const many = data?.effects?.parts?.length > EFFECTS || data?.paint?.parts?.length > AREAS;
+  if (data?.format > LiveArt.FORMAT || many) throw new Error(game.i18n.localize("BLT.Editor.newer"));
+  if (data?.format === LiveArt.FORMAT && LiveArt.sound(data)) {
+    // The scene leaves out a kind it does not know, but here the paint would be lost
+    const damaged = !LiveArt.soundEffects(data);
+    if (damaged) delete data.effects;
+    const known = (data.paint?.parts ?? []).every(({ kind }) => ["hair", "cloth"].includes(kind)) && (data.effects?.parts ?? []).every(isEffect);
+    if (!known) throw new Error(game.i18n.localize("BLT.Editor.newer"));
+    return { data, damaged };
+  }
   console.warn(`burn-animated-token | ${plain(path)} is damaged and will not be used`);
-  return null;
+  return { data: null, damaged: true };
 }
 
 /**
@@ -82,9 +94,9 @@ async function finder(folder) {
   }
 }
 
-/** The picture a movement was made for, if it has been replaced since. */
-async function replaced({ from, print }) {
-  if (!from || !print) return null;
+/** The picture a movement was made for, if it has been replaced since. Only copies in the spare folder may come from another site. */
+async function replaced({ from, print }, folder) {
+  if (typeof from !== "string" || !print || (/^([a-z]+:|\/\/)/i.test(from) && folder !== SPARE)) return null;
   const src = /^[a-z]+:/i.test(from) ? from : from.split("/").map(encodeURIComponent).join("/");
   const now = await fingerprint(src).catch(() => print); // gone: the live copy is all there is
   return now === print ? null : src;
@@ -92,25 +104,26 @@ async function replaced({ from, print }) {
 
 /**
  * Where the live copy of a picture is or will be.
- * @returns {Promise<{src: string, folder: string, name: string, saved: object|null, ready: string|null, print?: string, changed?: boolean}>}
+ * @returns {Promise<{src: string, folder: string, name: string, saved: object|null, ready: string|null, print?: string, changed?: boolean, damaged?: boolean}>}
  *   `src` is the picture itself, `saved` is the movement made earlier, `ready` the path of the live picture if there is one,
- *   `changed` tells that the picture is not the one the movement was made for
+ *   `changed` tells that the picture is not the one the movement was made for, `damaged` that a part of it could not be read
  */
-export async function locate(src) {
+export async function locate(src, first = true) {
   const path = plain(src.split("?")[0]), cut = path.lastIndexOf("/"), file = path.slice(cut + 1);
   const live = LIVE.test(path), foreign = FOREIGN.test(path), here = path.slice(0, Math.max(cut, 0));
   const base = live ? file.replace(LIVE, "") : file.replace(/\.[^.]+$/, "");
-  let saved = live ? await readMovement(src.replace(LIVE, ".live.json")) : null, changed = false;
-  const fresh = saved && await replaced(saved);
-  if (fresh) return locate(fresh);
-  if (live && !foreign) return { src, folder: here, name: base, saved, ready: src };
+  let { data: saved, damaged } = live ? await readMovement(src.replace(LIVE, ".live.json")) : { data: null, damaged: false }, changed = false;
+  const fresh = saved && first && await replaced(saved, here);
+  if (fresh) return locate(fresh, false); // once: a file may name itself
+  if (live && !foreign) return { src, folder: here, name: base, saved, ready: src, damaged };
   const folder = foreign ? SPARE : here, find = await finder(folder), print = await fingerprint(src);
   for (let n = 1; ; n++) {
     const name = n > 1 ? `${base}-${n}` : base, json = await find(`${name}.live.json`), ready = await find(`${name}.live.webp`);
-    if (!json && !ready) return { src, folder, name, saved, ready: null, print, changed };
-    const found = json && ready ? await readMovement(json) : null;
+    if (!json && !ready) return { src, folder, name, saved, ready: null, print, changed, damaged };
+    const { data: found = null, damaged: torn = false } = json && ready ? await readMovement(json) : {};
     if (found?.from !== path) continue;
-    if (!found.print || found.print === print) return { src, folder, name, saved: found, ready };
+    if (!found.print || found.print === print) return { src, folder, name, saved: found, ready, damaged: torn };
+    damaged = torn;
     saved = found; // the picture has been replaced since: go on from this movement in a new pair of files
     changed = true;
   }

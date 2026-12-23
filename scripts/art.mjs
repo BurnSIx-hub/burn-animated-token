@@ -1,6 +1,12 @@
 import { VERTEX, PARTS, fragment } from "./shader.mjs";
+import { EFFECTS, sound as soundEffect, tuneEffects } from "./effects.mjs";
+import { cold, frames } from "./fire.mjs";
+import { built } from "./compile.mjs";
 
 const INHALE = 0.42; // share of a breath spent breathing in
+const ROUND = 2000; // seconds after which the effects start over: with larger numbers they would begin to tremble
+const AGAIN = 10000; // ms before the fire is asked for again
+export const PACKED = /^data:image\/(png|webp);base64,/; // a picture inside the file: nothing is asked for elsewhere
 const GROWN = 0.6, DETACH = 0.72, GONE = 0.9, START = 0.45; // life of a falling drop, shares of the loop
 
 const ease = (x) => { x = Math.min(Math.max(x, 0), 1); return x * x * (3 - 2 * x); };
@@ -19,15 +25,35 @@ async function unpack(url) {
 export class LiveArt {
   static FORMAT = 1;
 
-  /** Whether the contents of a .live.json file make sense: anyone may have edited or cut it. */
+  /**
+   * Whether the contents of a .live.json file make sense: anyone may have edited or cut it.
+   * PIXI builds code out of the names of uniforms, so a name or a value of a wrong kind could run as a program.
+   */
   static sound(data) {
     const number = Number.isFinite, point = (p) => Array.isArray(p) && p.length === 2 && p.every(number);
-    const { size, loop, breath, paint } = data ?? {};
-    if (!point(size) || size.some((v) => v < 1 || v > 16384) || !(loop > 0)) return false;
+    const { size, loop, breath, paint, drop } = data ?? {}, within = (v, most) => number(v) && v >= 0 && v <= most;
+    if (!point(size) || size.some((v) => v < 1 || v > 4096) || !number(loop) || loop <= 0) return false;
+    if (!PARTS.every((part) => LiveArt.#plain(data[part]))) return false;
+    if (drop && !(point(drop.tip) && point(drop.size) && number(drop.fall) && Array.isArray(drop.bend) && drop.bend.length === 3 && drop.bend.every(number))) return false;
     if (!breath || !["rise", "wide", "top", "belt", "cx", "chest"].every((key) => number(breath[key]))) return false;
+    if (!(breath.rate == null || number(breath.rate)) || !(breath.spread == null || point(breath.spread))) return false;
     if (!paint) return true;
     return Array.isArray(paint.parts) && paint.parts.length <= 5 && !!paint.layers
-      && paint.parts.every((part) => part && number(part.reach) && number(part.speed) && point(part.root) && point(part.tip));
+      && paint.parts.every((part) => part && /^\w+$/.test(part.kind) && within(part.reach, 200) && within(part.speed, 100) && point(part.root) && point(part.tip));
+  }
+
+  /** The same for the effects. They are checked on their own: without them the rest of the token still moves. */
+  static soundEffects({ effects }) {
+    return !effects || (Array.isArray(effects.parts) && effects.parts.length <= EFFECTS && !!effects.layers && effects.parts.every(soundEffect));
+  }
+
+  /** Uniforms may only be numbers or lists of them, layers only pictures inside the file itself. */
+  static #plain(part) {
+    if (part == null) return true;
+    if (typeof part !== "object") return false;
+    const all = (list, good) => list == null || (typeof list === "object" && Object.entries(list).every(([key, value]) => /^[A-Z][A-Za-z]*$/.test(key) && good(value)));
+    return all(part.uniforms, (value) => Number.isFinite(value) || (Array.isArray(value) && value.every(Number.isFinite)))
+      && all(part.layers, (value) => typeof value === "string" && PACKED.test(value));
   }
 
   /** @param {string} url  Address of the .live.json file */
@@ -37,13 +63,24 @@ export class LiveArt {
     const data = await response.json();
     if (data?.format !== LiveArt.FORMAT) throw new Error(`${url}: unknown format ${data?.format}`);
     if (!LiveArt.sound(data)) throw new Error(`${url}: the file is damaged`);
-    return LiveArt.from(data);
+    if (!LiveArt.soundEffects(data)) {
+      console.warn(`burn-animated-token | ${url}: the effects are damaged or made in a newer version, the token moves without them`);
+      delete data.effects;
+    }
+    try { return await LiveArt.from(data); }
+    catch (error) {
+      if (!data.effects) throw error;
+      console.warn(`burn-animated-token | ${url}: the effects cannot be shown, the token moves without them:`, error.message);
+      delete data.effects;
+      return LiveArt.from(data);
+    }
   }
 
   /** @param {PIXI.Renderer} [renderer]  Who will draw it, the scene by default */
   static async from(data, renderer = canvas.app.renderer) {
     const art = new LiveArt(data, renderer);
-    await art.#build();
+    try { await art.#build(); }
+    catch (error) { art.destroy(); throw error; }
     return art;
   }
 
@@ -61,6 +98,7 @@ export class LiveArt {
     const uniforms = this.uniforms = {
       image: PIXI.Texture.EMPTY, size: [width, height], turn: 0, level: 0, imageLevel: 0, inhale: 0,
       breath: [0, 0, 0, 1], chest: [0, 0], spread: [1, 1], paintArrow: new Float32Array(20), paintMove: new Float32Array(20),
+      fxColour: new Float32Array(EFFECTS * 4), fxMove: new Float32Array(EFFECTS * 4), fxCount: 0,
       dropA: [0, 0, 1, 1], dropB: [0, 0, 1, 1], dropAlpha: [0, 0]
     };
     this.tune();
@@ -70,24 +108,39 @@ export class LiveArt {
       for (const [key, value] of Object.entries(data[part]?.uniforms ?? {})) uniforms[part + key] = value;
       for (const [key, value] of Object.entries(data[part]?.layers ?? {})) {
         waiting.push(unpack(value).then((base) => {
-          this.#layers.push(base);
+          if (base !== value) this.#layers.push(base); // the editor's own are not ours to free
           this.#textures.push(uniforms[part + key] = new PIXI.Texture(base));
         }));
       }
     }
+    const code = fragment(data);
+    waiting.push(built(this.renderer.gl, VERTEX, code));
+    if (data.effects?.kinds?.includes("fire") || data.effects?.parts.some((part) => part.kind === "fire")) this.#kindle(); // not waited for: the rest may move already
     const results = await Promise.allSettled(waiting);
     const failed = results.find((r) => r.status === "rejected");
-    if (failed) { this.destroy(); throw failed.reason; }
+    if (failed) throw failed.reason;
+    this.geometry = new PIXI.Geometry()
+      .addAttribute("aVertexPosition", [0, 0, width, 0, width, height, 0, height], 2)
+      .addAttribute("aUv", [0, 0, 1, 0, 1, 1, 0, 1], 2).addIndex([0, 1, 2, 0, 2, 3]);
+    this.quad = new PIXI.Mesh(this.geometry, PIXI.Shader.from(VERTEX, code, uniforms));
+    this.quad.blendMode = PIXI.BLEND_MODES.NONE;
+    this.#probe();
     for (const part of PARTS) if (data[part]) { // the text copies are no longer needed
       delete data[part].layers;
       delete data[part].draft;
     }
-    this.geometry = new PIXI.Geometry()
-      .addAttribute("aVertexPosition", [0, 0, width, 0, width, height, 0, height], 2)
-      .addAttribute("aUv", [0, 0, 1, 0, 1, 1, 0, 1], 2).addIndex([0, 1, 2, 0, 2, 3]);
-    this.quad = new PIXI.Mesh(this.geometry, PIXI.Shader.from(VERTEX, fragment(data), uniforms));
-    this.quad.blendMode = PIXI.BLEND_MODES.NONE;
-    this.#probe();
+  }
+
+  #again = 0;
+
+  /** Get the frames of the fire. If the network fails, everything else moves and the fire comes later. */
+  async #kindle(first = true) {
+    if (first) Object.assign(this.uniforms, cold());
+    try { Object.assign(this.uniforms, await frames()); }
+    catch (error) {
+      if (first) console.error("burn-animated-token | The fire could not be loaded, it will be tried again:", error);
+      if (!this.#gone) this.#again = setTimeout(() => this.#kindle(false), AGAIN);
+    }
   }
 
   /** A shader that a video card refuses would leave the token empty: find out before it is shown. */
@@ -97,16 +150,17 @@ export class LiveArt {
     target.destroy(true);
     const program = this.quad.shader.program.glPrograms[renderer.CONTEXT_UID]?.program;
     if (program && renderer.gl.getProgramParameter(program, renderer.gl.LINK_STATUS)) return;
-    this.destroy();
     throw new Error("the video card did not accept the shader");
   }
 
-  /** Take over the breathing and the painted areas after they change. */
+  /** Take over the breathing, the painted areas and the effects after they change. */
   tune() {
     const { uniforms, data } = this, { rise, wide, top, belt, cx, chest, spread } = data.breath;
     uniforms.breath = [rise, wide, top, belt];
     uniforms.chest = [cx, chest];
     uniforms.spread = spread ?? [200, 110];
+    tuneEffects(data.effects?.parts ?? [], uniforms);
+    uniforms.fxCount = data.effects?.parts.length ?? 0;
     uniforms.paintMove.fill(0);
     for (const [i, { kind, reach, root, tip }] of (data.paint?.parts ?? []).entries()) {
       const x = tip[0] - root[0], y = tip[1] - root[1], length = Math.hypot(x, y) || 1;
@@ -132,6 +186,12 @@ export class LiveArt {
     uniforms.imageLevel = Math.max(0, Math.log2(image.baseTexture.realWidth / wide));
     for (const [i, { speed }] of (data.paint?.parts ?? []).entries()) {
       uniforms.paintMove[i * 4 + 1] = (2 * Math.PI * seconds * speed / 4 + 1.7 * i) % (2 * Math.PI);
+    }
+    for (const [i, { speed, reach }] of (data.effects?.parts ?? []).entries()) {
+      const run = seconds * speed, turn = run % ROUND;
+      // The jump back to the start is hidden: for a moment the effect goes out
+      uniforms.fxMove[i * 4] = run < ROUND / 2 ? reach : reach * Math.min(1, Math.min(turn, ROUND - turn) / speed);
+      uniforms.fxMove[i * 4 + 1] = turn + 13 * i;
     }
     if (data.drop) this.#drip(t);
     if (target) this.quad.scale.set(target.width / data.size[0], target.height / data.size[1]);
@@ -167,9 +227,14 @@ export class LiveArt {
     dropAlpha[1] = 1 - ease((k - 0.6) / 0.4);
   }
 
+  #gone = false;
+
   destroy() {
+    this.#gone = true;
+    clearTimeout(this.#again);
     this.quad?.destroy();
     this.geometry?.destroy();
+    this.quad = this.geometry = null;
     for (const texture of this.#textures) texture.destroy(false);
     for (const base of this.#layers) base.destroy();
     this.#textures = [];

@@ -2,7 +2,7 @@
 
 [Русский](README.ru.md)
 
-Tokens in Foundry VTT 14 breathe, their hair and clothes sway. No video is needed: the video card moves an ordinary picture.
+Tokens in Foundry VTT 14 breathe, their hair and clothes sway, blades glow and hands burn. No video is needed: the video card moves an ordinary picture.
 
 ## Installation
 
@@ -19,7 +19,8 @@ https://github.com/BurnSIx-hub/burn-animated-token/releases/latest/download/modu
 3. Check the arrow: it goes from where the lock is attached to its loose end. The module places it by itself, and you can draw it anew with the **Arrow** tool.
 4. Paint the face, hands and weapons white (**Keep Still**) if they are dragged along by the hair.
 5. In **Breathing**, drag the circle to the chest and the line to the belt.
-6. Press **Save**.
+6. With **Effect**, add a glow, haze, fire or something else, if you want one.
+7. Press **Save**.
 
 The token moves in the window while you paint. The mouse wheel zooms, the right button moves the picture, Ctrl+Z undoes a step. A pen works too: its back end erases.
 
@@ -28,6 +29,16 @@ Two files appear next to the picture: `Name.live.webp` (the picture) and `Name.l
 The button is shown to those who are allowed to upload and browse files. To change the movement, press **Bring to Life** again.
 
 If you replace the original picture with a new one under the same name and press **Bring to Life** again, the module takes the new picture and keeps the paint. The live copy is saved under a numbered name, for example `Name-2.live.webp`.
+
+## Effects
+
+There are nine kinds: glow, haze, smoke, fire, sparks, shimmer, lightning, bubbles and snow. A token can have up to six effects.
+
+Press **Effect**, choose the kind and paint the place. **Fill** paints the whole figure. An effect may go beyond the edges of the figure and overlap hair and cloth. Smoke, fire, sparks and bubbles rise above the painted place.
+
+Each kind has its own usual color. Choose another one in the palette, and the arrow button next to it brings the usual one back. **Behind the Token** puts the effect behind the figure, for example a fiery aura.
+
+Effects are drawn in the token's picture, so they do not light up the scene and go dark together with it.
 
 ## Ready-made live tokens
 
@@ -41,6 +52,7 @@ The animation can be turned off in the module's settings. Each player decides fo
 
 - The module shifts what is drawn but does not paint what was hidden under a lock. The greater the strength, the more visible the edges.
 - A fringe over the face and a tail come out worse with the brush than braids and a cape.
+- An effect fades out at the very edge of the picture. If the token is cropped tightly, an aura or smoke will be cut short: leave some empty space around the figure.
 - If a token takes a random picture from a set (`Goblin*.webp`), live copies in the same folder get into the set too. Keep them elsewhere.
 - Video tokens (webm) are left alone.
 - Not checked: a weak computer, Safari, a real graphics tablet.

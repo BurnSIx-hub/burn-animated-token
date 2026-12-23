@@ -1,4 +1,5 @@
 import { LiveArt } from "./art.mjs";
+import { EFFECTS, KINDS, colourOf, isEffect } from "./effects.mjs";
 import { AREAS, Movement } from "./movement.mjs";
 import { locate, readPicture, save } from "./files.mjs";
 
@@ -7,6 +8,7 @@ const COLOURS = [[255, 159, 67], [76, 201, 240], [179, 136, 255], [123, 216, 143
 const GUARD = [235, 235, 235];
 const t = (key, data) => data ? game.i18n.format(`BLT.Editor.${key}`, data) : game.i18n.localize(`BLT.Editor.${key}`);
 const css = (colour) => `rgb(${colour.join()})`;
+const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 
 /** The window where the user paints what moves in a token and sees it move at once. */
 export class Editor extends ApplicationV2 {
@@ -19,7 +21,9 @@ export class Editor extends ApplicationV2 {
       pick: function (event, target) { this.#pick(target.dataset.what); },
       tool: function (event, target) { this.#tool = target.dataset.tool; this.#panel(); },
       add: function (event, target) { this.#add(target.dataset.kind); },
-      remove: function (event, target) { this.#remove(Number(target.dataset.index)); },
+      remove: function (event, target) { this.#remove(target.dataset.index); },
+      fill: function () { this.movement.mark(); this.movement.fill(this.#area); this.#panel(); },
+      natural: function () { this.movement.mark(); this.#area.colour = null; this.#colour(); this.#panel(); },
       undo: function () { this.#undo(); },
       fit: function () { this.#fit(); },
       save: function () { return this.#save(); }
@@ -47,7 +51,8 @@ export class Editor extends ApplicationV2 {
         else ui.notifications.warn(t("changed"));
       }
       const movement = await Movement.create(picture, place.saved);
-      if (movement.lost) ui.notifications.warn(t("paintLost"));
+      if (place.damaged) ui.notifications.warn(t("damaged"));
+      else if (movement.lost.size) ui.notifications.warn(t("paintLost"));
       if (!movement.areas.length && !place.saved) movement.add("hair");
       editor = new Editor();
       Object.assign(editor, { apply, place, picture, movement });
@@ -62,7 +67,7 @@ export class Editor extends ApplicationV2 {
 
   static #opening = false;
 
-  #what; // index of an area, "guard" or "breath"
+  #what; // index of an area, "fx0" and so on for effects, "guard" or "breath"
   #tool = "brush";
   #brush = 70;
   #show = true;
@@ -72,11 +77,15 @@ export class Editor extends ApplicationV2 {
   #drag = null;
   #sliding = false;
   #frame = 0;
+  #closed = false;
 
   /** "Keep still" holds back only what is painted: until then there is nothing to hold. */
   get #idle() { return this.#what === "guard" && this.movement.areas.every((area) => this.movement.empty(area)); }
 
-  get #area() { return typeof this.#what === "number" ? this.movement.areas[this.#what] : this.#what === "guard" ? this.movement.guard : null; }
+  get #area() {
+    const { areas, effects, guard } = this.movement, what = this.#what;
+    return typeof what === "number" ? areas[what] : what === "guard" ? guard : what.startsWith("fx") ? effects[Number(what.slice(2))] : null;
+  }
 
   /* ---- Window ---- */
 
@@ -100,9 +109,7 @@ export class Editor extends ApplicationV2 {
     this.renderer = new PIXI.Renderer({ view: find(".blt-picture"), width: 64, height: 64, backgroundAlpha: 0, antialias: false,
       resolution: window.devicePixelRatio, autoDensity: true });
     this.texture = new PIXI.Texture(new PIXI.BaseTexture(this.picture, { mipmap: PIXI.MIPMAP_MODES.ON }));
-    const { movement } = this, [MaskA, MaskB] = movement.textures;
-    const { paint, ...rest } = structuredClone(movement.saved ?? { format: 1, size: movement.size, loop: 4 });
-    this.art = await LiveArt.from({ ...rest, breath: movement.breath, paint: { parts: movement.areas, layers: { MaskA, MaskB } } }, this.renderer);
+    const { movement } = this;
     this.tint = document.createElement("canvas");
     this.tint.width = movement.width;
     this.tint.height = movement.height;
@@ -118,23 +125,31 @@ export class Editor extends ApplicationV2 {
     this.overlay.addEventListener("contextmenu", (event) => event.preventDefault());
     this.overlay.addEventListener("wheel", (event) => this.#zoom(event), { passive: false });
     this.element.addEventListener("input", (event) => this.#slide(event.target));
-    this.element.addEventListener("change", () => { this.#sliding = false; });
+    this.element.addEventListener("change", (event) => {
+      this.#sliding = false;
+      if (["colour", "kind"].includes(event.target.name)) this.#panel();
+    });
     window.addEventListener("keydown", this.#key, { capture: true });
     this.sizes = new ResizeObserver(() => this.#resize());
     this.sizes.observe(this.stage);
     this.#resize(); // the window may have no size yet: the observer will tell when it has
     this.#colour();
     this.#panel();
-    this.#loop();
+    await this.#build(); // everything can be pressed already, only the picture comes later
+    if (!this.#closed) this.#loop();
   }
 
   _onClose(options) {
     super._onClose(options);
+    this.#closed = true;
     cancelAnimationFrame(this.#frame);
     for (const view of new Set([window, this.element?.ownerDocument.defaultView])) view?.removeEventListener("keydown", this.#key, { capture: true });
     this.sizes?.disconnect();
     this.art?.destroy();
+    for (const texture of this.movement.textures) texture.destroy();
     this.texture?.destroy(true);
+    // Shared textures, like the frames of the fire, outlive this window and would remember its video card for good
+    for (const texture of [...this.renderer?.texture.managedTextures ?? []]) this.renderer.texture.destroyTexture(texture);
     this.renderer?.destroy();
   }
 
@@ -177,10 +192,58 @@ export class Editor extends ApplicationV2 {
     if (!this.#drag) this.#undo();
   };
 
+  #kinds = new Set(); // what the shader can draw now
+  #tried = null; // kinds of the last shader asked for
+  #building = false;
+
+  /**
+   * Make the shader for the kinds of effects in use. All of them together take seconds to build,
+   * so a new one is added when it is chosen, and until it is ready the old shader goes on.
+   */
+  async #build() {
+    const { movement } = this, [MaskA, MaskB, FxA, FxB] = movement.textures;
+    const kinds = new Set(movement.effects.map(({ kind }) => kind));
+    const { paint, effects, ...rest } = structuredClone(movement.saved ?? { format: 1, size: movement.size, loop: 4 });
+    const data = { ...rest, breath: movement.breath, paint: { parts: movement.areas, layers: { MaskA, MaskB } } };
+    if (kinds.size) data.effects = { parts: movement.effects, kinds: [...kinds], layers: { MaskA: FxA, MaskB: FxB } };
+    this.#building = true;
+    this.#tried = [...kinds].sort().join();
+    try {
+      let art = await LiveArt.from(data, this.renderer).catch((error) => {
+        if (this.#closed || this.art || !kinds.size) throw error;
+        this.#refused(error); // the window must open, or the effect could never be removed
+      });
+      if (!art) {
+        kinds.clear();
+        delete data.effects;
+        art = await LiveArt.from(data, this.renderer);
+      }
+      if (this.#closed) return art.destroy();
+      this.art?.destroy();
+      this.art = art;
+      this.#kinds = kinds;
+    } catch (error) {
+      if (!this.#closed) throw error; // it was closed before the shader was ready
+    } finally { this.#building = false; }
+  }
+
+  #refused(error) {
+    console.error("burn-animated-token |", error);
+    ui.notifications.error(t("cannotShow", { reason: error.message }));
+  }
+
+  /** Whether a kind has been added since the shader was made. A refused one is asked for again only after it was taken away. */
+  #missing() {
+    const kinds = [...new Set(this.movement.effects.map(({ kind }) => kind))].sort();
+    if (kinds.every((kind) => this.#kinds.has(kind))) this.#tried = null;
+    else return kinds.join() !== this.#tried;
+  }
+
   /* ---- Side panel ---- */
 
   #panel() {
-    const { movement } = this, { areas, breath } = movement, what = this.#what, area = this.#area;
+    this.#sliding = false;
+    const { movement } = this, { areas, effects, breath } = movement, what = this.#what, area = this.#area;
     const row = (id, colour, icon, label, index) => `<li class="${what === id ? "active" : ""}">
       <button type="button" class="blt-row" data-action="pick" data-what="${id}" aria-pressed="${what === id}"><i class="${icon}" style="color:${colour}" inert></i><span>${label}</span></button>
       ${index === undefined ? "" : `<button type="button" class="icon fa-solid fa-trash" data-action="remove" data-index="${index}" data-tooltip="${t("remove")}" aria-label="${t("remove")}"></button>`}</li>`;
@@ -189,12 +252,26 @@ export class Editor extends ApplicationV2 {
       count[a.kind] = (count[a.kind] ?? 0) + 1;
       return row(i, css(COLOURS[i]), a.kind === "hair" ? "fa-solid fa-wand-magic-sparkles" : "fa-solid fa-flag", `${t(a.kind)} ${count[a.kind]}`, i);
     });
+    const same = {};
+    const shown = effects.map((effect, i) => {
+      same[effect.kind] = (same[effect.kind] ?? 0) + 1;
+      return row(`fx${i}`, colourOf(effect), `fa-solid ${KINDS[effect.kind].icon}`, `${t(effect.kind)} ${same[effect.kind] > 1 ? same[effect.kind] : ""}`, `fx${i}`);
+    });
     const slider = (name, min, max, step, value) => `<div class="form-group"><label for="blt-${name}">${t(name)}</label>
       <div class="form-fields"><input type="range" id="blt-${name}" name="${name}" min="${min}" max="${max}" step="${step}" value="${value}"></div></div>`;
     const tool = (id, icon) => `<button type="button" data-action="tool" data-tool="${id}" aria-pressed="${this.#tool === id}"><i class="fa-solid ${icon}" inert></i> ${t(id)}</button>`;
     let settings;
     if (this.#idle) settings = `<p class="hint">${t("guardIdle")}</p>`;
-    else if (area) {
+    else if (area && isEffect(area)) {
+      settings = `<div class="blt-tools">${tool("brush", "fa-paintbrush")}${tool("eraser", "fa-eraser")}<button type="button" data-action="fill" data-tooltip="${t("fillHint")}"><i class="fa-solid fa-fill-drip" inert></i> ${t("fill")}</button></div>
+        ${slider("size", 10, 300, 2, this.#brush)}
+        <div class="form-group"><label for="blt-kind">${t("kind")}</label><div class="form-fields"><select id="blt-kind" name="kind">${Object.keys(KINDS).map((kind) => `<option value="${kind}" ${kind === area.kind ? "selected" : ""}>${t(kind)}</option>`).join("")}</select></div></div>
+        <div class="form-group"><label for="blt-colour">${t("colour")}</label><div class="form-fields"><input type="color" id="blt-colour" name="colour" value="${colourOf(area)}">
+          <button type="button" class="icon fa-solid fa-rotate-left" data-action="natural" data-tooltip="${t("natural")}" aria-label="${t("natural")}" ${area.colour ? "" : "disabled"}></button></div></div>
+        ${slider("scale", 0.4, 2.5, 0.05, area.scale)}${slider("reach", 0.1, 2, 0.05, area.reach)}${slider("speed", 0.1, 3, 0.05, area.speed)}
+        <label class="checkbox"><input type="checkbox" name="behind" ${area.behind ? "checked" : ""}> ${t("behind")}</label>
+        <p class="hint">${t("effectHint")}</p>`;
+    } else if (area) {
       const free = what === "guard";
       if (free && this.#tool === "arrow") this.#tool = "brush";
       settings = `<div class="blt-tools">${tool("brush", "fa-paintbrush")}${tool("eraser", "fa-eraser")}${free ? "" : tool("arrow", "fa-arrow-down-long")}</div>
@@ -202,11 +279,15 @@ export class Editor extends ApplicationV2 {
         ${free ? "" : slider("reach", 2, 40, 1, area.reach) + slider("speed", 0.25, 3, 0.05, area.speed)}
         <p class="hint">${t(free ? "guardHint" : this.#tool === "arrow" ? "arrowHint" : "areaHint")}</p>`;
     } else settings = `${slider("reach", 0, 20, 0.5, breath.rise)}${slider("speed", 0.25, 3, 0.05, breath.rate ?? 1)}<p class="hint">${t("breathHint")}</p>`;
-    this.element.querySelector(".blt-panel").innerHTML = `<ul class="blt-list">
+    const panel = this.element.querySelector(".blt-panel"), { activeElement } = panel.ownerDocument;
+    const focus = panel.contains(activeElement) && [...activeElement.attributes] // the keyboard goes on from where it was
+      .filter(({ name }) => /^(name|data-(action|what|tool|kind|index))$/.test(name)).map(({ name, value }) => `[${name}="${value}"]`).join("");
+    panel.innerHTML = `<ul class="blt-list">
         ${row("breath", "var(--color-text-secondary)", "fa-solid fa-lungs", t("breath"))}${rows.join("")}
-        ${row("guard", css(GUARD), "fa-solid fa-lock", t("guard"))}</ul>
-      <div class="blt-buttons">${["hair", "cloth"].map((kind) => `<button type="button" data-action="add" data-kind="${kind}" ${areas.length < AREAS ? "" : "disabled"}><i class="fa-solid fa-plus" inert></i> ${t(kind)}</button>`).join("")}</div>
+        ${row("guard", css(GUARD), "fa-solid fa-lock", t("guard"))}${shown.join("")}</ul>
+      <div class="blt-buttons">${["hair", "cloth"].map((kind) => `<button type="button" data-action="add" data-kind="${kind}" ${areas.length < AREAS ? "" : "disabled"}><i class="fa-solid fa-plus" inert></i> ${t(kind)}</button>`).join("")}<button type="button" data-action="add" data-kind="glow" ${effects.length < EFFECTS ? "" : "disabled"}><i class="fa-solid fa-plus" inert></i> ${t("effect")}</button></div>
       <hr>${settings}`;
+    if (focus) (panel.querySelector(`${focus}:not(:disabled)`) ?? panel.querySelector(".active .blt-row"))?.focus({ preventScroll: true });
     this.element.querySelector("[data-action=undo]").disabled = !movement.canUndo;
   }
 
@@ -219,27 +300,30 @@ export class Editor extends ApplicationV2 {
 
   #add(kind) {
     this.movement.mark();
-    this.movement.add(kind);
-    this.#pick(String(this.movement.areas.length - 1));
+    const { areas, effects } = this.movement, added = this.movement.add(kind);
+    this.#pick(isEffect(added) ? `fx${effects.length - 1}` : String(areas.length - 1));
   }
 
   #remove(index) {
-    this.movement.mark();
-    this.movement.remove(this.movement.areas[index]);
-    this.#pick(this.movement.areas.length ? "0" : "breath");
+    const { movement } = this, effect = index.startsWith("fx");
+    movement.mark();
+    movement.remove(effect ? movement.effects[Number(index.slice(2))] : movement.areas[Number(index)]);
+    const left = effect ? movement.effects : movement.areas;
+    this.#pick(left.length ? effect ? "fx0" : "0" : "breath");
   }
 
   #undo() {
     this.movement.undo();
-    if (typeof this.#what === "number" && !this.#area) this.#what = this.movement.areas.length ? 0 : "breath";
+    if (this.#what !== "breath" && !this.#area) this.#what = this.movement.areas.length ? 0 : "breath";
     this.#colour();
     this.#panel();
   }
 
   #slide(input) {
     if (input.name === "show") { this.#show = input.checked; return; }
-    if (input.type !== "range") return;
-    const value = Number(input.value), { movement } = this, area = this.#area;
+    const { movement } = this, area = this.#area;
+    if (!["range", "color", "checkbox", "select-one"].includes(input.type)) return;
+    const value = input.type === "range" ? Number(input.value) : input.type === "checkbox" ? input.checked : input.value;
     if (input.name === "size") { this.#brush = value; return; }
     if (!this.#sliding) {
       this.#sliding = true;
@@ -248,7 +332,9 @@ export class Editor extends ApplicationV2 {
     }
     if (area) {
       area[input.name] = value;
-      if (input.name === "reach") area.dirty = true; // the soft edge depends on it
+      // The soft edge of hair and cloth depends on the strength, the reach of an effect on everything but its strength and colour
+      if (isEffect(area) ? ["kind", "scale", "behind"].includes(input.name) : input.name === "reach") area.dirty = true;
+      if (["kind", "colour"].includes(input.name)) this.#colour();
     } else if (input.name === "speed") movement.breath.rate = value;
     else Object.assign(movement.breath, { rise: value, wide: value * 0.55 });
   }
@@ -355,10 +441,10 @@ export class Editor extends ApplicationV2 {
 
   /** The paint itself, as the user sees it over the picture. */
   #colour() {
-    const { width, height, areas, guard } = this.movement, context = this.tint.getContext("2d"), image = context.createImageData(width, height);
-    const layers = [...areas.map((a, i) => [a, COLOURS[i]]), [guard, GUARD]];
+    const { width, height, areas, effects, guard } = this.movement, context = this.tint.getContext("2d"), image = context.createImageData(width, height);
+    const layers = [...areas.map((a, i) => [a, COLOURS[i]]), [guard, GUARD], ...effects.filter((effect) => effect === this.#area).map((effect) => [effect, rgb(colourOf(effect))])];
     for (const [area, colour] of layers) {
-      const strength = area === this.#area ? 0.5 : 0.25;
+      const strength = isEffect(area) ? 0.35 : area === this.#area ? 0.5 : 0.25;
       for (let i = 0; i < area.raw.length; i++) {
         if (area.raw[i]) image.data.set([...colour, area.raw[i] * strength], i * 4);
       }
@@ -372,6 +458,8 @@ export class Editor extends ApplicationV2 {
     if (movement.bake()) this.#colour();
     art.data.breath = movement.breath;
     art.data.paint.parts = movement.areas;
+    if (art.data.effects) art.data.effects.parts = movement.effects;
+    if (!this.#building && this.#missing()) this.#build().catch((error) => this.#refused(error));
     art.tune();
     art.draw(null, this.texture, performance.now() / 1000, this.#view);
     this.#overlay();
@@ -398,7 +486,7 @@ export class Editor extends ApplicationV2 {
       line(() => { ring(cx, chest, spread[0]); pen.moveTo(cx - spread[0] * 1.5, belt); pen.lineTo(cx + spread[0] * 1.5, belt); });
       return;
     }
-    if (area !== movement.guard && (!area.auto || !movement.empty(area))) {
+    if (area !== movement.guard && !isEffect(area) && (!area.auto || !movement.empty(area))) {
       const [[x, y], [a, b]] = [area.root, area.tip], turn = Math.atan2(b - y, a - x), head = 14 / view.scale;
       line(() => {
         ring(x, y, 5 / view.scale);
