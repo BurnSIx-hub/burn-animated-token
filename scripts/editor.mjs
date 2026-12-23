@@ -1,0 +1,411 @@
+import { LiveArt } from "./art.mjs";
+import { AREAS, Movement } from "./movement.mjs";
+import { locate, readPicture, save } from "./files.mjs";
+
+const { ApplicationV2, DialogV2 } = foundry.applications.api;
+const COLOURS = [[255, 159, 67], [76, 201, 240], [179, 136, 255], [123, 216, 143], [255, 107, 157]];
+const GUARD = [235, 235, 235];
+const t = (key, data) => data ? game.i18n.format(`BLT.Editor.${key}`, data) : game.i18n.localize(`BLT.Editor.${key}`);
+const css = (colour) => `rgb(${colour.join()})`;
+
+/** The window where the user paints what moves in a token and sees it move at once. */
+export class Editor extends ApplicationV2 {
+  static DEFAULT_OPTIONS = {
+    id: "burn-animated-token-editor",
+    classes: ["blt-editor"],
+    window: { title: "BLT.Editor.title", icon: "fa-solid fa-paintbrush", resizable: true, contentClasses: ["standard-form"] },
+    position: { width: 1000, height: 760 },
+    actions: {
+      pick: function (event, target) { this.#pick(target.dataset.what); },
+      tool: function (event, target) { this.#tool = target.dataset.tool; this.#panel(); },
+      add: function (event, target) { this.#add(target.dataset.kind); },
+      remove: function (event, target) { this.#remove(Number(target.dataset.index)); },
+      undo: function () { this.#undo(); },
+      fit: function () { this.#fit(); },
+      save: function () { return this.#save(); }
+    }
+  };
+
+  /**
+   * @param {string} src                         Picture of the token
+   * @param {(src: string) => Promise} apply     Puts the live picture into the token, gives false if it is gone
+   */
+  static async open(src, apply) {
+    if (Editor.#opening) return;
+    Editor.#opening = true;
+    let editor;
+    try {
+      const old = foundry.applications.instances.get(Editor.DEFAULT_OPTIONS.id);
+      if (old) {
+        await old.close();
+        if (old.rendered) return old.bringToFront();
+      }
+      const place = await locate(src), picture = await readPicture(place.ready ?? place.src);
+      if (place.changed) {
+        const { size } = place.saved;
+        if (Math.abs(picture.width / picture.height * size[1] / size[0] - 1) > 0.01) place.saved = null; // the paint cannot fit
+        else ui.notifications.warn(t("changed"));
+      }
+      const movement = await Movement.create(picture, place.saved);
+      if (movement.lost) ui.notifications.warn(t("paintLost"));
+      if (!movement.areas.length && !place.saved) movement.add("hair");
+      editor = new Editor();
+      Object.assign(editor, { apply, place, picture, movement });
+      editor.#what = movement.areas.length ? 0 : "breath";
+      await editor.render({ force: true });
+    } catch (error) {
+      console.error("burn-animated-token |", error);
+      editor?.close({ force: true, animate: false });
+      ui.notifications.error(t("cannotOpen", { reason: error.message }));
+    } finally { Editor.#opening = false; }
+  }
+
+  static #opening = false;
+
+  #what; // index of an area, "guard" or "breath"
+  #tool = "brush";
+  #brush = 70;
+  #show = true;
+  #view = { x: 0, y: 0, scale: 1 };
+  #centred = true; // until the user moves the picture
+  #pointer = null; // in units of the picture
+  #drag = null;
+  #sliding = false;
+  #frame = 0;
+
+  /** "Keep still" holds back only what is painted: until then there is nothing to hold. */
+  get #idle() { return this.#what === "guard" && this.movement.areas.every((area) => this.movement.empty(area)); }
+
+  get #area() { return typeof this.#what === "number" ? this.movement.areas[this.#what] : this.#what === "guard" ? this.movement.guard : null; }
+
+  /* ---- Window ---- */
+
+  async _renderHTML() {
+    return `<div class="blt-stage"><canvas class="blt-picture"></canvas><canvas class="blt-overlay"></canvas>
+        <button type="button" class="icon fa-solid fa-expand blt-fit" data-action="fit" data-tooltip="${t("fit")}" aria-label="${t("fit")}"></button></div>
+      <aside class="blt-side"><div class="blt-panel"></div>
+        <footer><label class="checkbox"><input type="checkbox" name="show" checked> ${t("show")}</label>
+          <div class="blt-buttons"><button type="button" data-action="undo"><i class="fa-solid fa-rotate-left" inert></i> ${t("undo")}</button>
+          <button type="button" class="bright" data-action="save"><i class="fa-solid fa-floppy-disk" inert></i> ${t("save")}</button></div></footer></aside>`;
+  }
+
+  _replaceHTML(html, content) { content.innerHTML = html; }
+
+  async _onFirstRender(context, options) {
+    await super._onFirstRender(context, options);
+    const find = (selector) => this.element.querySelector(selector);
+    this.stage = find(".blt-stage");
+    this.overlay = find(".blt-overlay");
+    this.pen = this.overlay.getContext("2d");
+    this.renderer = new PIXI.Renderer({ view: find(".blt-picture"), width: 64, height: 64, backgroundAlpha: 0, antialias: false,
+      resolution: window.devicePixelRatio, autoDensity: true });
+    this.texture = new PIXI.Texture(new PIXI.BaseTexture(this.picture, { mipmap: PIXI.MIPMAP_MODES.ON }));
+    const { movement } = this, [MaskA, MaskB] = movement.textures;
+    const { paint, ...rest } = structuredClone(movement.saved ?? { format: 1, size: movement.size, loop: 4 });
+    this.art = await LiveArt.from({ ...rest, breath: movement.breath, paint: { parts: movement.areas, layers: { MaskA, MaskB } } }, this.renderer);
+    this.tint = document.createElement("canvas");
+    this.tint.width = movement.width;
+    this.tint.height = movement.height;
+
+    this.overlay.addEventListener("pointerdown", (event) => this.#down(event));
+    this.overlay.addEventListener("pointermove", (event) => this.#move(event));
+    for (const type of ["pointerup", "pointercancel"]) this.overlay.addEventListener(type, (event) => {
+      if (event.pointerId !== this.#drag?.id) return;
+      this.#drag = null;
+      this.#panel();
+    });
+    this.overlay.addEventListener("pointerleave", () => { if (!this.#drag) this.#pointer = null; });
+    this.overlay.addEventListener("contextmenu", (event) => event.preventDefault());
+    this.overlay.addEventListener("wheel", (event) => this.#zoom(event), { passive: false });
+    this.element.addEventListener("input", (event) => this.#slide(event.target));
+    this.element.addEventListener("change", () => { this.#sliding = false; });
+    window.addEventListener("keydown", this.#key, { capture: true });
+    this.sizes = new ResizeObserver(() => this.#resize());
+    this.sizes.observe(this.stage);
+    this.#resize(); // the window may have no size yet: the observer will tell when it has
+    this.#colour();
+    this.#panel();
+    this.#loop();
+  }
+
+  _onClose(options) {
+    super._onClose(options);
+    cancelAnimationFrame(this.#frame);
+    for (const view of new Set([window, this.element?.ownerDocument.defaultView])) view?.removeEventListener("keydown", this.#key, { capture: true });
+    this.sizes?.disconnect();
+    this.art?.destroy();
+    this.texture?.destroy(true);
+    this.renderer?.destroy();
+  }
+
+  _onDetach(from, to) {
+    super._onDetach(from, to);
+    this.#moveKeys(from, to);
+  }
+
+  _onAttach(from, to) {
+    super._onAttach(from, to);
+    this.#moveKeys(from, to);
+  }
+
+  #moveKeys(from, to) {
+    from.defaultView?.removeEventListener("keydown", this.#key, { capture: true });
+    to.defaultView.addEventListener("keydown", this.#key, { capture: true });
+  }
+
+  async close(options = {}) {
+    if (this.movement.changed && this.rendered && !options.force) {
+      const answer = await DialogV2.wait({
+        window: { title: "BLT.Editor.title" }, content: `<p>${t("unsaved")}</p>`, rejectClose: false,
+        buttons: [
+          { action: "save", label: t("save"), icon: "fa-solid fa-floppy-disk", default: true },
+          { action: "drop", label: t("drop"), icon: "fa-solid fa-trash" },
+          { action: "stay", label: t("stay"), icon: "fa-solid fa-xmark" }
+        ]
+      });
+      if (answer === "save") return this.#save();
+      if (answer !== "drop") return this;
+    }
+    return super.close(options);
+  }
+
+  /** Ctrl+Z belongs to this window while it is the active one, not to the scene. */
+  #key = (event) => {
+    if (event.code !== "KeyZ" || !(event.ctrlKey || event.metaKey) || (event.view === window && ui.activeWindow !== this)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (!this.#drag) this.#undo();
+  };
+
+  /* ---- Side panel ---- */
+
+  #panel() {
+    const { movement } = this, { areas, breath } = movement, what = this.#what, area = this.#area;
+    const row = (id, colour, icon, label, index) => `<li class="${what === id ? "active" : ""}">
+      <button type="button" class="blt-row" data-action="pick" data-what="${id}" aria-pressed="${what === id}"><i class="${icon}" style="color:${colour}" inert></i><span>${label}</span></button>
+      ${index === undefined ? "" : `<button type="button" class="icon fa-solid fa-trash" data-action="remove" data-index="${index}" data-tooltip="${t("remove")}" aria-label="${t("remove")}"></button>`}</li>`;
+    const count = {};
+    const rows = areas.map((a, i) => {
+      count[a.kind] = (count[a.kind] ?? 0) + 1;
+      return row(i, css(COLOURS[i]), a.kind === "hair" ? "fa-solid fa-wand-magic-sparkles" : "fa-solid fa-flag", `${t(a.kind)} ${count[a.kind]}`, i);
+    });
+    const slider = (name, min, max, step, value) => `<div class="form-group"><label for="blt-${name}">${t(name)}</label>
+      <div class="form-fields"><input type="range" id="blt-${name}" name="${name}" min="${min}" max="${max}" step="${step}" value="${value}"></div></div>`;
+    const tool = (id, icon) => `<button type="button" data-action="tool" data-tool="${id}" aria-pressed="${this.#tool === id}"><i class="fa-solid ${icon}" inert></i> ${t(id)}</button>`;
+    let settings;
+    if (this.#idle) settings = `<p class="hint">${t("guardIdle")}</p>`;
+    else if (area) {
+      const free = what === "guard";
+      if (free && this.#tool === "arrow") this.#tool = "brush";
+      settings = `<div class="blt-tools">${tool("brush", "fa-paintbrush")}${tool("eraser", "fa-eraser")}${free ? "" : tool("arrow", "fa-arrow-down-long")}</div>
+        ${slider("size", 10, 300, 2, this.#brush)}
+        ${free ? "" : slider("reach", 2, 40, 1, area.reach) + slider("speed", 0.25, 3, 0.05, area.speed)}
+        <p class="hint">${t(free ? "guardHint" : this.#tool === "arrow" ? "arrowHint" : "areaHint")}</p>`;
+    } else settings = `${slider("reach", 0, 20, 0.5, breath.rise)}${slider("speed", 0.25, 3, 0.05, breath.rate ?? 1)}<p class="hint">${t("breathHint")}</p>`;
+    this.element.querySelector(".blt-panel").innerHTML = `<ul class="blt-list">
+        ${row("breath", "var(--color-text-secondary)", "fa-solid fa-lungs", t("breath"))}${rows.join("")}
+        ${row("guard", css(GUARD), "fa-solid fa-lock", t("guard"))}</ul>
+      <div class="blt-buttons">${["hair", "cloth"].map((kind) => `<button type="button" data-action="add" data-kind="${kind}" ${areas.length < AREAS ? "" : "disabled"}><i class="fa-solid fa-plus" inert></i> ${t(kind)}</button>`).join("")}</div>
+      <hr>${settings}`;
+    this.element.querySelector("[data-action=undo]").disabled = !movement.canUndo;
+  }
+
+  #pick(what) {
+    this.#what = /^\d+$/.test(what) ? Number(what) : what;
+    this.#tool = "brush";
+    this.#colour();
+    this.#panel();
+  }
+
+  #add(kind) {
+    this.movement.mark();
+    this.movement.add(kind);
+    this.#pick(String(this.movement.areas.length - 1));
+  }
+
+  #remove(index) {
+    this.movement.mark();
+    this.movement.remove(this.movement.areas[index]);
+    this.#pick(this.movement.areas.length ? "0" : "breath");
+  }
+
+  #undo() {
+    this.movement.undo();
+    if (typeof this.#what === "number" && !this.#area) this.#what = this.movement.areas.length ? 0 : "breath";
+    this.#colour();
+    this.#panel();
+  }
+
+  #slide(input) {
+    if (input.name === "show") { this.#show = input.checked; return; }
+    if (input.type !== "range") return;
+    const value = Number(input.value), { movement } = this, area = this.#area;
+    if (input.name === "size") { this.#brush = value; return; }
+    if (!this.#sliding) {
+      this.#sliding = true;
+      movement.mark();
+      this.element.querySelector("[data-action=undo]").disabled = false;
+    }
+    if (area) {
+      area[input.name] = value;
+      if (input.name === "reach") area.dirty = true; // the soft edge depends on it
+    } else if (input.name === "speed") movement.breath.rate = value;
+    else Object.assign(movement.breath, { rise: value, wide: value * 0.55 });
+  }
+
+  async #save() {
+    const buttons = this.element.querySelectorAll("footer button");
+    for (const button of buttons) button.disabled = true;
+    try {
+      const src = await save(this.place, this.picture, this.movement.toJSON());
+      if (await this.apply(src) !== false) ui.notifications.info(t("saved"));
+    } catch (error) {
+      console.error("burn-animated-token |", error);
+      ui.notifications.error(t("cannotSave", { reason: error.message }));
+      for (const button of buttons) button.disabled = false;
+      this.#pick("breath");
+      return this;
+    }
+    return this.close({ force: true });
+  }
+
+  /* ---- Picture ---- */
+
+  #resize() {
+    const { clientWidth: w, clientHeight: h } = this.stage, k = window.devicePixelRatio;
+    if (!w || !h) return;
+    this.renderer.resize(w, h);
+    this.overlay.width = Math.round(w * k);
+    this.overlay.height = Math.round(h * k);
+    if (this.#centred) this.#fit();
+  }
+
+  /** The figure in the middle of the window, as large as it fits. */
+  #fit() {
+    this.#centred = true;
+    const [left, top, right, bottom] = this.movement.figure, { clientWidth: w, clientHeight: h } = this.stage;
+    const scale = Math.min(w / (right - left), h / (bottom - top)) * 0.9;
+    this.#view = { scale, x: w / 2 - (left + right) / 2 * scale, y: h / 2 - (top + bottom) / 2 * scale };
+  }
+
+  #zoom(event) {
+    event.preventDefault();
+    this.#centred = false;
+    const view = this.#view, scale = Math.min(8, Math.max(0.05, view.scale * Math.exp(-event.deltaY / 500))), k = scale / view.scale;
+    this.#view = { scale, x: event.offsetX - (event.offsetX - view.x) * k, y: event.offsetY - (event.offsetY - view.y) * k };
+  }
+
+  #at(event) { return [(event.offsetX - this.#view.x) / this.#view.scale, (event.offsetY - this.#view.y) / this.#view.scale]; }
+
+  #down(event) {
+    const id = event.pointerId, flipped = event.button === 5; // the back end of a pen
+    if (this.#drag || (this.#idle && (!event.button || flipped))) return;
+    this.overlay.setPointerCapture(id);
+    const at = this.#at(event), { movement } = this, area = this.#area;
+    if (event.button && !flipped) { this.#centred = false; this.#drag = { id, pan: [event.offsetX - this.#view.x, event.offsetY - this.#view.y] }; return; }
+    if (!area) {
+      const { cx, chest, belt, spread = [200, 110] } = movement.breath, near = 14 / this.#view.scale;
+      const away = Math.hypot(at[0] - cx, at[1] - chest);
+      const handle = Math.abs(away - spread[0]) < near ? "size" : Math.abs(at[1] - belt) < near ? "belt" : away < spread[0] ? "chest" : null;
+      if (!handle) return;
+      movement.mark();
+      this.#drag = { id, handle, by: [at[0] - cx, at[1] - chest] };
+      return;
+    }
+    movement.mark();
+    if (this.#tool === "arrow" && !flipped) {
+      this.#drag = { id, arrow: true };
+      Object.assign(area, { root: at.map(Math.round), tip: at.map(Math.round), auto: false });
+    } else {
+      const erase = flipped || this.#tool === "eraser";
+      this.#drag = { id, last: at, erase };
+      movement.dab(area, ...at, this.#brush / 2, erase);
+    }
+  }
+
+  #move(event) {
+    const drag = this.#drag, { movement } = this;
+    if (drag && event.pointerId !== drag.id) return; // another finger
+    const at = this.#pointer = this.#at(event);
+    if (!drag) return;
+    if (drag.pan) { this.#view.x = event.offsetX - drag.pan[0]; this.#view.y = event.offsetY - drag.pan[1]; }
+    else if (drag.handle) this.#breathe(drag, at);
+    else if (drag.arrow) this.#area.tip = at.map(Math.round);
+    else {
+      const [x, y] = drag.last, far = Math.hypot(at[0] - x, at[1] - y), steps = Math.ceil(far / Math.max(4, this.#brush / 8));
+      for (let i = 1; i <= steps; i++) movement.dab(this.#area, x + (at[0] - x) * i / steps, y + (at[1] - y) * i / steps, this.#brush / 2, drag.erase);
+      drag.last = at;
+    }
+  }
+
+  #breathe({ handle, by }, at) {
+    const { breath } = this.movement, gap = 60;
+    if (handle === "belt") breath.belt = Math.max(at[1], breath.chest + gap);
+    else if (handle === "chest") {
+      const y = Math.min(at[1] - by[1], breath.belt - gap);
+      breath.top += y - breath.chest;
+      breath.chest = y;
+      breath.cx = at[0] - by[0];
+    } else {
+      const k = Math.max(40, Math.hypot(at[0] - breath.cx, at[1] - breath.chest)) / 200;
+      breath.spread = [200 * k, 110 * k];
+      breath.top = breath.chest - 130 * k;
+    }
+  }
+
+  /** The paint itself, as the user sees it over the picture. */
+  #colour() {
+    const { width, height, areas, guard } = this.movement, context = this.tint.getContext("2d"), image = context.createImageData(width, height);
+    const layers = [...areas.map((a, i) => [a, COLOURS[i]]), [guard, GUARD]];
+    for (const [area, colour] of layers) {
+      const strength = area === this.#area ? 0.5 : 0.25;
+      for (let i = 0; i < area.raw.length; i++) {
+        if (area.raw[i]) image.data.set([...colour, area.raw[i] * strength], i * 4);
+      }
+    }
+    context.putImageData(image, 0, 0);
+  }
+
+  #loop = () => {
+    this.#frame = requestAnimationFrame(this.#loop);
+    const { movement, art } = this;
+    if (movement.bake()) this.#colour();
+    art.data.breath = movement.breath;
+    art.data.paint.parts = movement.areas;
+    art.tune();
+    art.draw(null, this.texture, performance.now() / 1000, this.#view);
+    this.#overlay();
+  };
+
+  #overlay() {
+    const { pen, movement } = this, view = this.#view, k = window.devicePixelRatio, area = this.#area;
+    pen.setTransform(1, 0, 0, 1, 0, 0);
+    pen.clearRect(0, 0, this.overlay.width, this.overlay.height);
+    pen.setTransform(k * view.scale, 0, 0, k * view.scale, k * view.x, k * view.y);
+    if (this.#show) pen.drawImage(this.tint, 0, 0, ...movement.size);
+    const line = (draw) => { // light on dark, to be seen on any picture
+      for (const [width, colour] of [[4, "rgb(0 0 0 / 60%)"], [2, "white"]]) {
+        pen.lineWidth = width / view.scale;
+        pen.strokeStyle = colour;
+        pen.beginPath();
+        draw();
+        pen.stroke();
+      }
+    };
+    const ring = (x, y, r) => { pen.moveTo(x + r, y); pen.arc(x, y, r, 0, 2 * Math.PI); };
+    if (!area) {
+      const { cx, chest, belt, spread = [200, 110] } = movement.breath;
+      line(() => { ring(cx, chest, spread[0]); pen.moveTo(cx - spread[0] * 1.5, belt); pen.lineTo(cx + spread[0] * 1.5, belt); });
+      return;
+    }
+    if (area !== movement.guard && (!area.auto || !movement.empty(area))) {
+      const [[x, y], [a, b]] = [area.root, area.tip], turn = Math.atan2(b - y, a - x), head = 14 / view.scale;
+      line(() => {
+        ring(x, y, 5 / view.scale);
+        pen.moveTo(x, y); pen.lineTo(a, b);
+        for (const side of [-0.45, 0.45]) { pen.moveTo(a, b); pen.lineTo(a - head * Math.cos(turn + side), b - head * Math.sin(turn + side)); }
+      });
+    }
+    if (this.#pointer && this.#tool !== "arrow" && !this.#drag?.pan) line(() => ring(...this.#pointer, this.#brush / 2));
+  }
+}

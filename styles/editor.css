@@ -1,0 +1,26 @@
+.token-config .blt-open { width: 100%; }
+
+.blt-editor .window-content { display: flex; flex-direction: row; gap: 12px; padding: 12px; overflow: hidden; }
+.blt-editor .blt-stage {
+  position: relative; flex: 1; min-width: 0; border-radius: 6px; overflow: hidden;
+  background: radial-gradient(circle at 50% 40%, #7d7d78, #4b4b49);
+}
+.blt-editor .blt-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; max-width: none; border: none; }
+.blt-editor .blt-overlay { cursor: crosshair; touch-action: none; }
+.blt-editor .blt-fit { position: absolute; right: 8px; bottom: 8px; }
+.blt-editor .blt-side { flex: 0 0 290px; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+.blt-editor .blt-panel { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; scrollbar-gutter: stable; }
+.blt-editor .blt-panel hr { width: 100%; margin: 0; }
+.blt-editor .blt-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.blt-editor .blt-list li { display: flex; gap: 4px; margin: 0; }
+.blt-editor .blt-row { flex: 1; justify-content: flex-start; }
+.blt-editor .blt-row i { width: 1.5em; }
+.blt-editor .blt-list li.active .blt-row, .blt-editor .blt-tools [aria-pressed="true"] { outline: 2px solid var(--color-warm-2); outline-offset: -2px; }
+.blt-editor .blt-tools, .blt-editor .blt-buttons { display: flex; gap: 6px; }
+.blt-editor .blt-tools button, .blt-editor .blt-buttons button { flex: 1 1 auto; white-space: nowrap; padding: 0 8px; }
+.blt-editor .form-group { margin: 0; }
+.blt-editor .form-group label { flex: 0 0 112px; white-space: nowrap; }
+.blt-editor .form-group .form-fields { flex: 1; }
+.blt-editor .hint { margin: 0; }
+.blt-editor footer { display: flex; flex-direction: column; gap: 8px; }
+.blt-editor .blt-buttons button.bright { text-transform: none; }

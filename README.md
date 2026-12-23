@@ -1,0 +1,46 @@
+# 🔥 Animated token
+
+[Русский](README.ru.md)
+
+Tokens in Foundry VTT 14 breathe, their hair and clothes sway. No video is needed: the video card moves an ordinary picture.
+
+## Installation
+
+In Foundry: **Add-on Modules → Install Module**, paste the manifest link:
+
+```
+https://github.com/BurnSIx-hub/burn-animated-token/releases/latest/download/module.json
+```
+
+## How to bring a token to life
+
+1. Open the token's settings, the appearance tab, and press **Bring to Life** under the picture.
+2. Paint what should sway: **Hair** or **Cloth**. It is better to make each lock a separate area, there can be five of them.
+3. Check the arrow: it goes from where the lock is attached to its loose end. The module places it by itself, and you can draw it anew with the **Arrow** tool.
+4. Paint the face, hands and weapons white (**Keep Still**) if they are dragged along by the hair.
+5. In **Breathing**, drag the circle to the chest and the line to the belt.
+6. Press **Save**.
+
+The token moves in the window while you paint. The mouse wheel zooms, the right button moves the picture, Ctrl+Z undoes a step. A pen works too: its back end erases.
+
+Two files appear next to the picture: `Name.live.webp` (the picture) and `Name.live.json` (the movement). The original picture does not change. For pictures from the folders of Foundry itself, systems and modules the files go to the `animated-tokens` folder.
+
+The button is shown to those who are allowed to upload and browse files. To change the movement, press **Bring to Life** again.
+
+If you replace the original picture with a new one under the same name and press **Bring to Life** again, the module takes the new picture and keeps the paint. The live copy is saved under a numbered name, for example `Name-2.live.webp`.
+
+## Ready-made live tokens
+
+Put both files side by side and choose `Name.live.webp` as the token's picture. If the ring is on, set the same file as the ring's picture too.
+
+The ring, rotation, tint, hiding and different looks work as with any token. Without the module `Name.live.webp` is still an ordinary picture.
+
+The animation can be turned off in the module's settings. Each player decides for themselves.
+
+## Limitations
+
+- The module shifts what is drawn but does not paint what was hidden under a lock. The greater the strength, the more visible the edges.
+- A fringe over the face and a tail come out worse with the brush than braids and a cape.
+- If a token takes a random picture from a set (`Goblin*.webp`), live copies in the same folder get into the set too. Keep them elsewhere.
+- Video tokens (webm) are left alone.
+- Not checked: a weak computer, Safari, a real graphics tablet.
