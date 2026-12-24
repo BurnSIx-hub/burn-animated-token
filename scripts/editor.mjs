@@ -311,7 +311,7 @@ export class Editor extends ApplicationV2 {
   }
 
   #pick(what) {
-    this.#drag = null; // it belonged to what was chosen before
+    this.#drop(); // it belonged to what was chosen before
     this.#what = /^\d+$/.test(what) ? Number(what) : what;
     this.#tool = this.#eye ? "points" : "brush";
     this.#shut = false;
@@ -373,6 +373,7 @@ export class Editor extends ApplicationV2 {
   }
 
   async #save() {
+    this.#drop();
     const buttons = this.element.querySelectorAll("footer button");
     for (const button of buttons) button.disabled = true;
     try {
@@ -470,7 +471,13 @@ export class Editor extends ApplicationV2 {
     const [key, away] = points.map((name) => [name, Math.hypot(eye[name][0] - at[0], eye[name][1] - at[1])]).sort((a, b) => a[1] - b[1])[0];
     const [s, h] = frame(eye).to(at), whole = s > 0 && s < 1 && Math.abs(h) < 0.5;
     if (away > 14 / this.#view.scale && !whole) return;
-    this.#drag = { id, start: at, ...away > 14 / this.#view.scale ? { eye: Object.fromEntries(points.map((name) => [name, eye[name]])) } : { point: key } };
+    this.#drag = { id, start: at, was: Object.fromEntries(points.map((name) => [name, eye[name]])), point: away > 14 / this.#view.scale ? null : key };
+  }
+
+  /** The drag is cut short. The eye stays where it is and has to be studied anew. */
+  #drop() {
+    if (this.#drag?.moved && this.#eye) this.#eye.study = null;
+    this.#drag = null;
   }
 
   /** The line is finished: it becomes an eye or a lock. */
@@ -502,8 +509,8 @@ export class Editor extends ApplicationV2 {
     else if (drag.handle) this.#breathe(drag, at);
     else if (drag.line) drag.line[1] = at;
     else if (drag.strand) drag.strand.push(at);
-    else if (drag.point) movement.moveEye(this.#eye, drag.point, at);
-    else if (drag.eye) for (const [key, from] of Object.entries(drag.eye)) this.#eye[key] = from.map((v, i) => Math.round((v + at[i] - drag.start[i]) * 10) / 10);
+    else if (drag.point) movement.moveEye(this.#eye, drag.point, at, drag.was);
+    else if (drag.was) for (const [key, from] of Object.entries(drag.was)) this.#eye[key] = from.map((v, i) => Math.round((v + at[i] - drag.start[i]) * 10) / 10);
     else if (drag.arrow) this.#area.tip = at.map(Math.round);
     else {
       const [x, y] = drag.last, far = Math.hypot(at[0] - x, at[1] - y), steps = Math.ceil(far / Math.max(4, this.#brush / 8));
@@ -551,7 +558,7 @@ export class Editor extends ApplicationV2 {
     if (!this.#building && this.#missing()) this.#build().catch((error) => this.#refused(error));
     art.tune();
     // Points can only be set on an eye that stands still
-    const eyes = String(this.#what).startsWith("eye"), busy = this.#what === "eye" || this.#drag?.point || this.#drag?.eye || this.#drag?.strand;
+    const eyes = String(this.#what).startsWith("eye"), busy = this.#what === "eye" || this.#drag?.was || this.#drag?.strand;
     art.draw(null, this.texture, performance.now() / 1000, this.#view, { calm: eyes, shut: busy ? 0 : this.#shut ? 1 : null });
     this.#overlay();
   };

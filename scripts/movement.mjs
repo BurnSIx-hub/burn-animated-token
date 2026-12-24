@@ -184,10 +184,13 @@ export class Movement {
 
   liftLid(eye, lid) { Object.assign(eye, { lid }, eye.study?.folds(lid)); }
 
-  /** Move a point of an eye. The lids follow its corners. */
-  moveEye(eye, key, to) {
+  /**
+   * Move a point of an eye. The lids follow its corners.
+   * @param {object} was  The eye before the drag: small steps around the other corner would add up to an eye upside down
+   */
+  moveEye(eye, key, to, was = eye) {
     if (key === "inner" || key === "outer") {
-      const old = frame(eye), lids = ["top", "bottom"].map((lid) => old.to(eye[lid]));
+      const old = frame(was), lids = ["top", "bottom"].map((lid) => old.to(was[lid]));
       const next = { ...eye, [key]: dot(to) };
       if (Math.hypot(next.outer[0] - next.inner[0], next.outer[1] - next.inner[1]) < 6) return;
       const { x, w } = frame(next), over = x[0] * old.x[0] + x[1] * old.x[1] < 0; // one corner has been dragged past the other

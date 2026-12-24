@@ -16,6 +16,7 @@ void main() {
 /**
  * Coordinates are pixel numbers of the full picture, colours are premultiplied.
  * Every lookup names its mip level: inside branches the GPU cannot choose one by itself.
+ * A part calls the one below it from a single place: the compiler copies the whole chain into every call.
  */
 const HEAD = `
 precision highp float;
@@ -105,10 +106,11 @@ uniform vec4 tailBox;
 uniform float tailAmp, tailLag;
 vec4 tail(vec2 p) {
   vec2 u = at(p, tailBox);
-  if (!inside(u)) return blink(p);
-  vec3 m = textureLod(tailMove, u, 0.0).rgb;
-  vec2 d = (m.rg * 255.0 - 128.0) / 127.0 * tailAmp * sin(turn - tailLag * m.b);
-  return blink(p - d);
+  if (inside(u)) {
+    vec3 m = textureLod(tailMove, u, 0.0).rgb;
+    p -= (m.rg * 255.0 - 128.0) / 127.0 * tailAmp * sin(turn - tailLag * m.b);
+  }
+  return blink(p);
 }
 #else
 #define tail blink
@@ -145,18 +147,19 @@ uniform sampler2D capeCloth, capeUnder, capeMove;
 uniform vec4 capeBox;
 uniform float capeAmp, capeRate, capeReach;
 vec4 cape(vec2 p) {
-  vec2 u = at(p, capeBox);
-  if (!inside(u)) return drops(p);
-  vec2 m = textureLod(capeMove, u, 0.0).rg;
+  vec2 u = at(p, capeBox), m = inside(u) ? textureLod(capeMove, u, 0.0).rg : vec2(0.0);
   float a = m.r * capeAmp, q = capeRate * turn - m.g * capeReach;
-  if (a < 0.02) return drops(p);
+  bool rests = a < 0.02, needed = rests;
+#ifdef BLINK
+  needed = rests || blinkShut > 0.0; // the picture under the cape has the eyes open
+#endif
+  vec4 below = vec4(0.0);
+  if (needed) below = drops(p);
+  if (rests) return below;
   vec4 cloth = pick(capeCloth, at(p - a * vec2(sin(q), 0.8 * sin(q + 1.3)), capeBox));
   vec4 under = pick(capeUnder, u);
 #ifdef BLINK
-  if (blinkShut > 0.0) { // the picture under the cape has the eyes open
-    drops(p);
-    under.rgb += lidded;
-  }
+  under.rgb += lidded;
 #endif
   return cloth + under * (1.0 - cloth.a);
 }

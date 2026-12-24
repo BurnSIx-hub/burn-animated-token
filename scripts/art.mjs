@@ -158,8 +158,8 @@ export class LiveArt {
   /** A shader that a video card refuses would leave the token empty: find out before it is shown. */
   #probe() {
     const { renderer } = this, target = PIXI.RenderTexture.create({ width: 16, height: 16 });
-    this.draw(target, PIXI.Texture.WHITE, 0);
-    target.destroy(true);
+    try { this.draw(target, PIXI.Texture.WHITE, 0); }
+    finally { target.destroy(true); }
     const program = this.quad.shader.program.glPrograms[renderer.CONTEXT_UID]?.program;
     if (program && renderer.gl.getProgramParameter(program, renderer.gl.LINK_STATUS)) return;
     throw new Error("the video card did not accept the shader");
