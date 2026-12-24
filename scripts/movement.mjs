@@ -182,13 +182,16 @@ export class Movement {
     return eye;
   }
 
+  liftLid(eye, lid) { Object.assign(eye, { lid }, eye.study?.folds(lid)); }
+
   /** Move a point of an eye. The lids follow its corners. */
   moveEye(eye, key, to) {
     if (key === "inner" || key === "outer") {
       const old = frame(eye), lids = ["top", "bottom"].map((lid) => old.to(eye[lid]));
       const next = { ...eye, [key]: dot(to) };
       if (Math.hypot(next.outer[0] - next.inner[0], next.outer[1] - next.inner[1]) < 6) return;
-      const { x, w } = frame(next), y = [-x[1] * old.flip, x[0] * old.flip];
+      const { x, w } = frame(next), over = x[0] * old.x[0] + x[1] * old.x[1] < 0; // one corner has been dragged past the other
+      const flip = over ? -old.flip : old.flip, y = [-x[1] * flip, x[0] * flip];
       lids.forEach(([s, h], i) => { next[["top", "bottom"][i]] = dot([0, 1].map((n) => next.inner[n] + (s * x[n] + h * y[n]) * w)); });
       Object.assign(eye, next);
     } else {
@@ -305,7 +308,7 @@ export class Movement {
     context.putImageData(image, 0, 0);
     return {
       parts: this.eyes.map((eye) => ({ ...Object.fromEntries(POINTS.map((key) => [key, eye[key]])), lid: eye.lid, grain: Math.round(eye.study.grain * 100) / 100, strands: eye.strands,
-        ...Object.fromEntries(Object.entries(eye.study.colours).map(([key, c]) => [key, round(c)])) })),
+        ...Object.fromEntries(Object.keys(eye.study.colours).map((key) => [key, round(eye[key])])) })),
       rate: this.often, layers: { Map: context.canvas.toDataURL("image/png") }
     };
   }

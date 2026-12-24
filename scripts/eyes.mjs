@@ -135,19 +135,25 @@ const mean = (list) => [0, 1, 2].map((n) => list.length ? list.reduce((sum, c) =
  * Everything the shader needs to close one eye.
  * @param {Pixels} pixels
  * @param {{inner, outer, top, bottom: number[], lid: number, strands: number[][][]}} eye
- * @returns {{colours: object, grain: number, skin: Float32Array[], hide: Float32Array, lash: Float32Array, strand: Float32Array}}
+ * @returns {{colours: object, folds: (lid: number) => object, grain: number, skin: Float32Array[], hide: Float32Array, lash: Float32Array, strand: Float32Array}}
  */
 export function study(pixels, eye) {
-  const sheet = new Sheet(pixels, eye), { colour, light } = sheet, { upper, lower } = sheet, { lid } = eye;
+  const sheet = new Sheet(pixels, eye), { colour, light } = sheet, { upper, lower } = sheet;
   const colours = {
     cheek: sheet.take(0.1, 0.45, 0.16, 0.34, lower, 0.45, 0.85), cheekOut: sheet.take(0.55, 0.9, 0.16, 0.34, lower, 0.45, 0.85),
-    fold: sheet.take(0.2, 0.5, -lid - 0.06, -lid + 0.02, upper, 0.25, 0.75), foldOut: sheet.take(0.5, 0.8, -lid - 0.06, -lid + 0.02, upper, 0.25, 0.75),
+    ...folds(eye.lid),
     lash: sheet.take(0.2, 0.8, -0.09, 0.03, upper, 0.02, 0.22)
   };
   const strand = new Float32Array(N), { fur, ...masks } = lashes();
   for (const line of eye.strands) lock(sheet, line).forEach((v, i) => { strand[i] = Math.max(strand[i], v); });
   // Smooth skin needs almost no strokes on the lid, and a scar or a tear under the eye must not be repeated there
-  return { ...masks, colours, strand, fur, grain: 0.25 + 0.75 * ramp(0.03, 0.065, fur) };
+  return { ...masks, colours, folds, strand, fur, grain: 0.25 + 0.75 * ramp(0.03, 0.065, fur) };
+
+  /** The height of the lid changes only the colours of its fold. */
+  function folds(lid) {
+    const take = (s0, s1) => sheet.take(s0, s1, -lid - 0.06, -lid + 0.02, upper, 0.25, 0.75);
+    return { fold: take(0.2, 0.5), foldOut: take(0.5, 0.8) };
+  }
 
   function lashes() {
     // The skin without lashes: thin dark lines are closed over, near the outer corner, where lashes are long, thicker ones too

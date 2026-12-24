@@ -28,7 +28,7 @@
   "BLT.Editor.saved": "The movement of the token has been saved.",
   "BLT.Editor.cannotOpen": "Could not open the picture of the token: {reason}",
   "BLT.Editor.cannotSave": "Could not save the movement of the token: {reason}",
-  "BLT.Editor.damaged": "The movement file of this token is damaged and part of the paint could not be read. If you save, the old paint will be gone.",
+  "BLT.Editor.damaged": "The movement file of this token is damaged and part of it could not be read. If you save, that part will be gone.",
   "BLT.Editor.cannotShow": "Could not show this effect: {reason}",
   "BLT.Editor.onlyPictures": "Choose a single picture for the token: videos and sets of random pictures cannot be brought to life.",
   "BLT.Editor.noWebp": "this browser cannot save WebP. Open Foundry in Chrome or in the app.",
@@ -64,5 +64,6 @@
   "BLT.Editor.often": "Frequency",
   "BLT.Editor.eyeNewHint": "Draw a line across the eye, from the corner at the nose to the corner at the temple. The mouse wheel zooms in.",
   "BLT.Editor.eyeHint": "Drag the points to the corners of the eye and to the middle of the upper and lower lids.",
-  "BLT.Editor.strandHint": "If a lock of hair falls over the eye, draw a line along it: the lid will go under the hair."
+  "BLT.Editor.strandHint": "If a lock of hair falls over the eye, draw a line along it: the lid will go under the hair.",
+  "BLT.Editor.strandMany": "An eye can have no more than {count} locks of hair. Remove Locks clears them all."
 }

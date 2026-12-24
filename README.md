@@ -44,7 +44,7 @@ Effects are drawn in the token's picture, so they do not light up the scene and 
 
 1. Press **Eye** and draw a line from the corner of the eye at the nose to the corner at the temple. The module finds the lids, the lashes and the color of the skin by itself.
 2. Press **Close** and see how the lid lies. If it is off, drag the points.
-3. If a lock of hair falls over the eye, choose **Lock** and draw a line along it: the lid will go under the hair.
+3. If a lock of hair falls over the eye, choose **Lock** and draw a line along it: the lid will go under the hair. An eye can have up to six.
 4. Do the same for the other eye. There can be up to four.
 
 **Frequency** sets how often the token blinks. The pauses always differ, so tokens on a scene do not blink in step.

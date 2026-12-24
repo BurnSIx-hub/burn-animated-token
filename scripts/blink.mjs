@@ -1,6 +1,7 @@
 /** Blinking: when the eyes close, what the numbers of an eye mean to the shader, and the shader itself. */
 
 export const EYES = 4; // as many as the shader takes
+export const STRANDS = 6; // locks of hair over an eye, each takes a while to study
 export const SHEET = 160, ZOOM = 80; // side of the sheet of an eye in pixels, and pixels in the width of an eye
 export const LEFT = -0.5, ABOVE = 0.55; // the sheet starts this far from the inner corner and above the upper lid, in widths of the eye
 const VECTORS = 8; // vec4 for each eye
@@ -22,13 +23,14 @@ export function frame({ inner, outer, top, bottom }) {
 
 /** Whether the part of a file about blinking makes sense. Without it the rest of the token still moves. */
 export function sound(blink) {
-  if (!blink) return true;
-  const number = Number.isFinite, list = (v, n) => Array.isArray(v) && v.length === n && v.every(number);
+  if (blink == null) return true;
+  const number = Number.isFinite, list = (v, n, good = number) => Array.isArray(v) && v.length === n && v.every(good);
+  const within = (most) => (v) => number(v) && v >= 0 && v <= most;
   return Array.isArray(blink.parts) && blink.parts.length > 0 && blink.parts.length <= EYES && !!blink.layers?.Map
-    && number(blink.rate) && blink.rate > 0 && blink.rate <= 10
-    && blink.parts.every((eye) => eye && ["inner", "outer", "top", "bottom"].every((key) => list(eye[key], 2)) && number(eye.lid) && number(eye.grain)
-      && COLOURS.every((key) => list(eye[key], 3)) && Array.isArray(eye.strands)
-      && eye.strands.every((line) => Array.isArray(line) && line.every((p) => list(p, 2))));
+    && within(3)(blink.rate) && blink.rate > 0
+    && blink.parts.every((eye) => eye && ["inner", "outer", "top", "bottom"].every((key) => list(eye[key], 2)) && within(1)(eye.lid) && within(1)(eye.grain)
+      && COLOURS.every((key) => list(eye[key], 3, within(1))) && Array.isArray(eye.strands) && eye.strands.length <= STRANDS
+      && eye.strands.every((line) => Array.isArray(line) && line.length <= 64 && line.every((p) => list(p, 2))));
 }
 
 export const blank = () => ({ blinkEye: new Float32Array(EYES * VECTORS * 4), blinkCount: 0, blinkShut: 0, blinkSeen: 1 });

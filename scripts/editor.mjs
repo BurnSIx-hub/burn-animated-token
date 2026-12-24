@@ -1,5 +1,5 @@
 import { LiveArt } from "./art.mjs";
-import { EYES, frame } from "./blink.mjs";
+import { EYES, STRANDS, frame } from "./blink.mjs";
 import { EFFECTS, KINDS, colourOf, isEffect } from "./effects.mjs";
 import { AREAS, Movement } from "./movement.mjs";
 import { locate, readPicture, save } from "./files.mjs";
@@ -126,7 +126,7 @@ export class Editor extends ApplicationV2 {
       if (event.pointerId !== this.#drag?.id) return;
       const drag = this.#drag;
       this.#drag = null;
-      this.#finish(drag);
+      this.#finish(type === "pointerup" ? drag : { ...drag, line: null, strand: null }); // a touch taken away by the system draws nothing
       this.#panel();
     });
     this.overlay.addEventListener("pointerleave", () => { if (!this.#drag) this.#pointer = null; });
@@ -311,6 +311,7 @@ export class Editor extends ApplicationV2 {
   }
 
   #pick(what) {
+    this.#drag = null; // it belonged to what was chosen before
     this.#what = /^\d+$/.test(what) ? Number(what) : what;
     this.#tool = this.#eye ? "points" : "brush";
     this.#shut = false;
@@ -339,8 +340,12 @@ export class Editor extends ApplicationV2 {
   }
 
   #undo() {
-    this.movement.undo();
-    if (!["breath", "eye"].includes(this.#what) && !this.#area && !this.#eye) this.#what = this.movement.areas.length ? 0 : "breath";
+    const { movement } = this;
+    this.#drag = null;
+    movement.undo();
+    if (!["breath", "eye"].includes(this.#what) && !this.#area && !this.#eye) {
+      return this.#pick(String(this.#what).startsWith("eye") && movement.eyes.length ? "eye0" : movement.areas.length ? "0" : "breath");
+    }
     this.#colour();
     this.#panel();
   }
@@ -357,7 +362,7 @@ export class Editor extends ApplicationV2 {
       this.element.querySelector("[data-action=undo]").disabled = false;
     }
     if (input.name === "often") movement.often = value;
-    else if (input.name === "lid") Object.assign(this.#eye, { lid: value, study: null });
+    else if (input.name === "lid") movement.liftLid(this.#eye, value);
     else if (area) {
       area[input.name] = value;
       // The soft edge of hair and cloth depends on the strength, the reach of an effect on everything but its strength and colour
@@ -456,17 +461,20 @@ export class Editor extends ApplicationV2 {
 
   /** Take a point of the eye, the whole eye, or start a line along a lock of hair over it. */
   #touch(id, at) {
-    const eye = this.#eye, { movement } = this;
-    if (this.#tool === "strand") { this.#drag = { id, strand: [at] }; return; }
-    const [key, away] = ["inner", "outer", "top", "bottom"].map((name) => [name, Math.hypot(eye[name][0] - at[0], eye[name][1] - at[1])]).sort((a, b) => a[1] - b[1])[0];
+    const eye = this.#eye, points = ["inner", "outer", "top", "bottom"];
+    if (this.#tool === "strand") {
+      if (eye.strands.length < STRANDS) this.#drag = { id, strand: [at] };
+      else ui.notifications.warn(t("strandMany", { count: STRANDS }));
+      return;
+    }
+    const [key, away] = points.map((name) => [name, Math.hypot(eye[name][0] - at[0], eye[name][1] - at[1])]).sort((a, b) => a[1] - b[1])[0];
     const [s, h] = frame(eye).to(at), whole = s > 0 && s < 1 && Math.abs(h) < 0.5;
     if (away > 14 / this.#view.scale && !whole) return;
-    movement.mark();
-    this.#drag = away > 14 / this.#view.scale ? { id, eye: at } : { id, point: key };
+    this.#drag = { id, start: at, ...away > 14 / this.#view.scale ? { eye: Object.fromEntries(points.map((name) => [name, eye[name]])) } : { point: key } };
   }
 
   /** The line is finished: it becomes an eye or a lock. */
-  #finish({ line, strand, eye, point }) {
+  #finish({ line, strand, moved }) {
     const { movement } = this, long = (p) => p.slice(1).reduce((sum, q, i) => sum + Math.hypot(q[0] - p[i][0], q[1] - p[i][1]), 0);
     if (line && long(line) >= 8) {
       movement.mark();
@@ -476,8 +484,8 @@ export class Editor extends ApplicationV2 {
       movement.mark();
       const step = Math.ceil(strand.length / 40); // a line needs no more points than that
       const kept = strand.filter((_, i) => i % step === 0 || i === strand.length - 1).map((p) => p.map((v) => Math.round(v * 10) / 10));
-      Object.assign(this.#eye, { strands: [...this.#eye.strands, kept].slice(-3), study: null });
-    } else if ((eye || point) && this.#eye) this.#eye.study = null;
+      Object.assign(this.#eye, { strands: [...this.#eye.strands, kept], study: null });
+    } else if (moved && this.#eye) this.#eye.study = null;
   }
 
   #move(event) {
@@ -485,15 +493,17 @@ export class Editor extends ApplicationV2 {
     if (drag && event.pointerId !== drag.id) return; // another finger
     const at = this.#pointer = this.#at(event);
     if (!drag) return;
+    if (drag.start && !drag.moved) { // a click changes nothing
+      if (at.every((v, i) => v === drag.start[i])) return;
+      drag.moved = true;
+      movement.mark();
+    }
     if (drag.pan) { this.#view.x = event.offsetX - drag.pan[0]; this.#view.y = event.offsetY - drag.pan[1]; }
     else if (drag.handle) this.#breathe(drag, at);
     else if (drag.line) drag.line[1] = at;
     else if (drag.strand) drag.strand.push(at);
     else if (drag.point) movement.moveEye(this.#eye, drag.point, at);
-    else if (drag.eye) {
-      for (const key of ["inner", "outer", "top", "bottom"]) this.#eye[key] = this.#eye[key].map((v, i) => Math.round((v + at[i] - drag.eye[i]) * 10) / 10);
-      drag.eye = at;
-    }
+    else if (drag.eye) for (const [key, from] of Object.entries(drag.eye)) this.#eye[key] = from.map((v, i) => Math.round((v + at[i] - drag.start[i]) * 10) / 10);
     else if (drag.arrow) this.#area.tip = at.map(Math.round);
     else {
       const [x, y] = drag.last, far = Math.hypot(at[0] - x, at[1] - y), steps = Math.ceil(far / Math.max(4, this.#brush / 8));

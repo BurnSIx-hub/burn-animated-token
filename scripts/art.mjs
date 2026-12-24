@@ -34,7 +34,8 @@ export class LiveArt {
     const number = Number.isFinite, point = (p) => Array.isArray(p) && p.length === 2 && p.every(number);
     const { size, loop, breath, paint, drop } = data ?? {}, within = (v, most) => number(v) && v >= 0 && v <= most;
     if (!point(size) || size.some((v) => v < 1 || v > 4096) || !number(loop) || loop <= 0) return false;
-    if (!PARTS.every((part) => LiveArt.#plain(data[part]))) return false;
+    const own = (part) => ["effects", "blink"].includes(part) && typeof data[part] !== "object"; // not even a list of settings: their own checks leave it out
+    if (!PARTS.every((part) => own(part) || LiveArt.#plain(data[part]))) return false;
     if (drop && !(point(drop.tip) && point(drop.size) && number(drop.fall) && Array.isArray(drop.bend) && drop.bend.length === 3 && drop.bend.every(number))) return false;
     if (!breath || !["rise", "wide", "top", "belt", "cx", "chest"].every((key) => number(breath[key]))) return false;
     if (!(breath.rate == null || number(breath.rate)) || !(breath.spread == null || point(breath.spread))) return false;
@@ -45,7 +46,7 @@ export class LiveArt {
 
   /** The same for the effects. They are checked on their own: without them the rest of the token still moves. */
   static soundEffects({ effects }) {
-    return !effects || (Array.isArray(effects.parts) && effects.parts.length <= EFFECTS && !!effects.layers && effects.parts.every(soundEffect));
+    return effects == null || (Array.isArray(effects.parts) && effects.parts.length <= EFFECTS && !!effects.layers && effects.parts.every(soundEffect));
   }
 
   static soundBlink({ blink }) { return soundBlink(blink); }
@@ -74,15 +75,17 @@ export class LiveArt {
       console.warn(`burn-animated-token | ${url}: the eyes are damaged or made in a newer version, the token moves without blinking`);
       delete data.blink;
     }
-    for (const [part, name] of [["blink", "eyes"], ["effects", "effects"]]) {
-      if (!data[part]) continue;
-      try { return await LiveArt.from(data); }
-      catch (error) {
-        console.warn(`burn-animated-token | ${url}: the ${name} cannot be shown, the token moves without them:`, error.message);
-        delete data[part];
-      }
+    // What cannot be shown is left out, and only that: a broken effect must not take the eyes with it
+    const extra = ["blink", "effects"].filter((part) => data[part]);
+    let reason;
+    for (const without of [[], ...extra.map((part) => [part]), ...extra.length > 1 ? [extra] : []]) {
+      try {
+        const art = await LiveArt.from(Object.fromEntries(Object.entries(data).filter(([part]) => !without.includes(part))));
+        if (without.length) console.warn(`burn-animated-token | ${url}: the token moves without ${without.join(" and ")}, it cannot be shown:`, reason.message);
+        return art;
+      } catch (error) { reason ??= error; }
     }
-    return LiveArt.from(data);
+    throw reason;
   }
 
   /** @param {PIXI.Renderer} [renderer]  Who will draw it, the scene by default */
