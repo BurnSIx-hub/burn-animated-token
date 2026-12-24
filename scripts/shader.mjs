@@ -1,4 +1,5 @@
 import { GLSL as EFFECTS, defines } from "./effects.mjs";
+import { GLSL as BLINK } from "./blink.mjs";
 
 /** Builds the shader of a live token. Only the parts the character has are compiled in. */
 export const VERTEX = `#version 300 es
@@ -73,11 +74,14 @@ vec4 hair(vec2 p) {
 uniform sampler2D fringeMove, fringeSkin;
 uniform vec4 fringeBox;
 uniform float fringeAmp, fringePhase;
+float loose = 0.0; // how much of the pixel is a lock over the face: the lid goes under it
 vec4 fringe(vec2 p) {
   vec4 src = hair(p);
   vec2 u = at(p, fringeBox);
+  loose = 0.0;
   if (!inside(u)) return src;
   vec3 f = pick(fringeMove, u).rgb; // strength, hair, face
+  loose = f.g;
   vec4 base = still(p), gap = abs(src - base);
   if (f.b > 0.5 && max(max(gap.r, gap.g), max(gap.b, gap.a)) < 0.12) src = base;
   float q = -p.y / 95.0 + p.x / 70.0 + fringePhase;
@@ -85,10 +89,12 @@ vec4 fringe(vec2 p) {
   if (abs(d) < 0.02) return src;
   vec2 from = p + vec2(-d, 0.35 * d);
   vec4 under = mix(vec4(pick(fringeSkin, u).rgb, 1.0), src, f.b);
-  return mix(under, hair(from), pick(fringeMove, at(from, fringeBox)).g);
+  loose = pick(fringeMove, at(from, fringeBox)).g;
+  return mix(under, hair(from), loose);
 }
 #else
 #define fringe hair
+#define loose 0.0
 #endif
 `;
 
@@ -99,13 +105,13 @@ uniform vec4 tailBox;
 uniform float tailAmp, tailLag;
 vec4 tail(vec2 p) {
   vec2 u = at(p, tailBox);
-  if (!inside(u)) return fringe(p);
+  if (!inside(u)) return blink(p);
   vec3 m = textureLod(tailMove, u, 0.0).rgb;
   vec2 d = (m.rg * 255.0 - 128.0) / 127.0 * tailAmp * sin(turn - tailLag * m.b);
-  return fringe(p - d);
+  return blink(p - d);
 }
 #else
-#define tail fringe
+#define tail blink
 #endif
 
 #ifdef DROP
@@ -145,7 +151,14 @@ vec4 cape(vec2 p) {
   float a = m.r * capeAmp, q = capeRate * turn - m.g * capeReach;
   if (a < 0.02) return drops(p);
   vec4 cloth = pick(capeCloth, at(p - a * vec2(sin(q), 0.8 * sin(q + 1.3)), capeBox));
-  return cloth + pick(capeUnder, u) * (1.0 - cloth.a);
+  vec4 under = pick(capeUnder, u);
+#ifdef BLINK
+  if (blinkShut > 0.0) { // the picture under the cape has the eyes open
+    drops(p);
+    under.rgb += lidded;
+  }
+#endif
+  return cloth + under * (1.0 - cloth.a);
 }
 #else
 #define cape drops
@@ -197,10 +210,10 @@ void main() {
 #endif
 }`;
 
-export const PARTS = ["patch", "hair", "fringe", "tail", "drop", "cape", "paint", "effects", "held"];
+export const PARTS = ["patch", "hair", "fringe", "blink", "tail", "drop", "cape", "paint", "effects", "held"];
 
 /** @param {object} data  The contents of a .live.json file */
 export const fragment = (data) => `#version 300 es
 ${PARTS.filter((part) => data[part]).map((part) => `#define ${part.toUpperCase()}`).join("\n")}
 ${defines(data.effects?.kinds ?? data.effects?.parts.map((part) => part.kind) ?? [])}
-${HEAD}${HAIR}${EFFECTS}${REST}`;
+${HEAD}${HAIR}${BLINK}${EFFECTS}${REST}`;

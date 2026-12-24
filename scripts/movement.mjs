@@ -1,6 +1,8 @@
 import { Baker, blur, guessArrow } from "./bake.mjs";
 import { EFFECTS, KINDS, isEffect, spread } from "./effects.mjs";
 import { PACKED } from "./art.mjs";
+import { EYES, SHEET, frame } from "./blink.mjs";
+import { Pixels, guess, pack, study } from "./eyes.mjs";
 
 export const AREAS = 5; // as many as the shader takes
 export const SIDE = 2048; // longest side of any picture in the units of a .live.json file
@@ -17,7 +19,10 @@ function sheet(width, height) {
   return canvas.getContext("2d", { willReadFrequently: true });
 }
 
-/** Everything the user sets for one token: painted areas, what stands still, breathing, effects. */
+const POINTS = ["inner", "outer", "top", "bottom"];
+const dot = (p) => p.map((v) => Math.round(v * 10) / 10);
+
+/** Everything the user sets for one token: painted areas, what stands still, breathing, eyes, effects. */
 export class Movement {
   /**
    * @param {HTMLCanvasElement} picture
@@ -51,12 +56,20 @@ export class Movement {
     this.breath = { ...(saved?.breath ?? this.#guessBreath()) };
     this.areas = [];
     this.effects = [];
+    this.eyes = (saved?.blink?.parts ?? []).map((eye) => ({ ...structuredClone(eye), study: null }));
+    this.often = saved?.blink?.rate ?? 1;
     this.guard = this.#blank();
     this.pixels = [0, 1, 2, 3].map(() => new Uint8Array(this.width * this.height * 4).fill(255));
     this.textures = this.pixels.map((pixels) => PIXI.BaseTexture.fromBuffer(pixels, this.width, this.height,
       { alphaMode: PIXI.ALPHA_MODES.NPM, mipmap: PIXI.MIPMAP_MODES.OFF, scaleMode: PIXI.SCALE_MODES.LINEAR }));
+    this.picture = picture;
+    this.sheets = pack([], EYES);
+    this.sheet = PIXI.BaseTexture.fromBuffer(this.sheets, SHEET * 2, SHEET * EYES,
+      { alphaMode: PIXI.ALPHA_MODES.NPM, mipmap: PIXI.MIPMAP_MODES.ON, scaleMode: PIXI.SCALE_MODES.LINEAR });
   }
 
+  #pixels = null; // the whole picture as numbers, read when the first eye needs it
+  #shown = []; // studies of the eyes that are in the texture now
   #past = [];
   changed = false;
   lost = new Set(); // there was paint, but it could not be read
@@ -113,7 +126,8 @@ export class Movement {
   /** Remember how everything was, right before a change. */
   mark() {
     const copy = ({ raw, ...rest }) => ({ ...rest, raw: raw.slice(), dirty: true });
-    this.#past.push({ areas: this.areas.map(copy), effects: this.effects.map(copy), guard: copy(this.guard), breath: structuredClone(this.breath) });
+    this.#past.push({ areas: this.areas.map(copy), effects: this.effects.map(copy), guard: copy(this.guard), breath: structuredClone(this.breath),
+      eyes: this.eyes.map(({ study, ...eye }) => ({ ...structuredClone(eye), study })), often: this.often });
     if (this.#past.length > UNDO) this.#past.shift();
     this.changed = true;
   }
@@ -138,7 +152,53 @@ export class Movement {
     return area;
   }
 
+  get #whole() {
+    if (this.#pixels) return this.#pixels;
+    const { width, height } = this.picture, context = sheet(width, height);
+    context.drawImage(this.picture, 0, 0);
+    return this.#pixels = new Pixels(context.getImageData(0, 0, width, height), width / this.size[0]);
+  }
+
+  /** A new eye from a line between its corners, drawn from the nose to the temple. */
+  addEye(inner, outer) {
+    if (this.eyes.length >= EYES) return null;
+    const eye = { lid: 0.14, strands: [], study: null };
+    const wide = (one) => Math.hypot(one.inner[0] - one.outer[0], one.inner[1] - one.outer[1]);
+    const lids = (one, size) => Object.fromEntries(Object.entries(guess(this.#whole, one.inner, one.outer, size)).map(([key, p]) => [key, dot(p)]));
+    const other = this.eyes.length === 1 ? this.eyes[0] : null;
+    Object.assign(eye, { inner: dot(inner), outer: dot(outer) });
+    Object.assign(eye, lids(eye, other ? wide(other) : 0));
+    if (other && wide(other) < wide(eye)) { // the far eye was drawn first: its lids are found anew unless the user has moved them
+      const own = lids(other, 0);
+      if (["top", "bottom"].every((key) => own[key].every((v, n) => v === other[key][n]))) Object.assign(other, lids(other, wide(eye)), { study: null });
+    }
+    this.eyes.push(eye);
+    if (!other) return eye;
+    // The corners at the nose are the ones closer to the other eye, whichever way the lines were drawn
+    const middle = ({ inner: a, outer: b }) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], far = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]);
+    for (const [one, two] of [[eye, middle(other)], [other, middle(eye)]]) {
+      if (far(one.inner, two) > far(one.outer, two)) Object.assign(one, { inner: one.outer, outer: one.inner, study: null });
+    }
+    return eye;
+  }
+
+  /** Move a point of an eye. The lids follow its corners. */
+  moveEye(eye, key, to) {
+    if (key === "inner" || key === "outer") {
+      const old = frame(eye), lids = ["top", "bottom"].map((lid) => old.to(eye[lid]));
+      const next = { ...eye, [key]: dot(to) };
+      if (Math.hypot(next.outer[0] - next.inner[0], next.outer[1] - next.inner[1]) < 6) return;
+      const { x, w } = frame(next), y = [-x[1] * old.flip, x[0] * old.flip];
+      lids.forEach(([s, h], i) => { next[["top", "bottom"][i]] = dot([0, 1].map((n) => next.inner[n] + (s * x[n] + h * y[n]) * w)); });
+      Object.assign(eye, next);
+    } else {
+      const f = frame(eye), [s, h] = f.to(to); // a lid cannot turn inside out
+      eye[key] = dot(f.from(Math.min(0.9, Math.max(0.1, s)), key === "top" ? Math.min(h, f.hl - 0.05, -0.02) : Math.max(h, f.hu + 0.05, 0)));
+    }
+  }
+
   remove(area) {
+    this.eyes = this.eyes.filter((a) => a !== area);
     this.areas = this.areas.filter((a) => a !== area);
     this.effects = this.effects.filter((a) => a !== area);
     this.guard.dirty = true; // the masks have to be put together again
@@ -172,8 +232,9 @@ export class Movement {
 
   /** Recalculate what has changed and hand it to the video card. */
   bake() {
+    const eyes = this.#look();
     const all = [...this.areas, ...this.effects, this.guard];
-    if (!all.some((a) => a.dirty)) return false;
+    if (!all.some((a) => a.dirty)) return eyes;
     for (const area of all) {
       if (!area.dirty) continue;
       const paint = Float32Array.from(area.raw, (v) => v / 255);
@@ -199,6 +260,21 @@ export class Movement {
     return true;
   }
 
+  /** Study the eyes that have changed. */
+  #look() {
+    for (const eye of this.eyes) {
+      if (eye.study) continue;
+      eye.study = study(this.#whole, eye);
+      Object.assign(eye, eye.study.colours, { grain: eye.study.grain });
+    }
+    const now = this.eyes.map((eye) => eye.study);
+    if (now.length === this.#shown.length && now.every((one, i) => one === this.#shown[i])) return false;
+    pack(now, EYES, this.sheets);
+    this.sheet.update();
+    this.#shown = now;
+    return true;
+  }
+
   #pack(channel) {
     const context = sheet(this.width, this.height), image = context.createImageData(this.width, this.height);
     for (let i = 0; i < image.data.length; i++) image.data[i] = i % 4 === 3 ? 255 : channel(i % 4, i >> 2);
@@ -210,7 +286,7 @@ export class Movement {
   toJSON() {
     for (const area of [...this.areas, ...this.effects].filter((a) => this.empty(a))) this.remove(area);
     this.bake();
-    const { paint, effects, ...rest } = this.saved ?? { format: 1, size: this.size, loop: 4 };
+    const { paint, effects, blink, ...rest } = this.saved ?? { format: 1, size: this.size, loop: 4 };
     const data = { ...rest, breath: this.breath };
     // Paint that could not be read still works until there is a new one
     if (this.areas.length) data.paint = this.#layers(this.areas.map(({ kind, reach, speed, root, tip, auto }) => ({ kind, reach, speed, root, tip, auto })),
@@ -219,7 +295,19 @@ export class Movement {
     if (this.effects.length) data.effects = this.#layers(this.effects.map(({ kind, colour, reach, speed, scale, behind }) => ({ kind, colour, reach, speed, scale, behind })),
       2, this.effects.map((effect) => effect.raw));
     else if (this.lost.has("effects")) data.effects = effects;
+    if (this.eyes.length) data.blink = this.#blink();
     return data;
+  }
+
+  #blink() {
+    const context = sheet(SHEET * 2, SHEET * this.eyes.length), image = context.createImageData(SHEET * 2, SHEET * this.eyes.length), round = (c) => c.map((v) => Math.round(v * 1000) / 1000);
+    pack(this.eyes.map((eye) => eye.study), this.eyes.length, image.data);
+    context.putImageData(image, 0, 0);
+    return {
+      parts: this.eyes.map((eye) => ({ ...Object.fromEntries(POINTS.map((key) => [key, eye[key]])), lid: eye.lid, grain: Math.round(eye.study.grain * 100) / 100, strands: eye.strands,
+        ...Object.fromEntries(Object.entries(eye.study.colours).map(([key, c]) => [key, round(c)])) })),
+      rate: this.often, layers: { Map: context.canvas.toDataURL("image/png") }
+    };
   }
 
   /** Six masks as two pictures for the shader and two more, not softened, to go on painting. */

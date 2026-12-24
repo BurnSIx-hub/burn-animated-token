@@ -1,4 +1,5 @@
 import { LiveArt } from "./art.mjs";
+import { EYES, frame } from "./blink.mjs";
 import { EFFECTS, KINDS, colourOf, isEffect } from "./effects.mjs";
 import { AREAS, Movement } from "./movement.mjs";
 import { locate, readPicture, save } from "./files.mjs";
@@ -23,6 +24,8 @@ export class Editor extends ApplicationV2 {
       add: function (event, target) { this.#add(target.dataset.kind); },
       remove: function (event, target) { this.#remove(target.dataset.index); },
       fill: function () { this.movement.mark(); this.movement.fill(this.#area); this.#panel(); },
+      shut: function () { this.#shut = !this.#shut; this.#panel(); },
+      comb: function () { this.movement.mark(); Object.assign(this.#eye, { strands: [], study: null }); this.#panel(); },
       natural: function () { this.movement.mark(); this.#area.colour = null; this.#colour(); this.#panel(); },
       undo: function () { this.#undo(); },
       fit: function () { this.#fit(); },
@@ -67,7 +70,8 @@ export class Editor extends ApplicationV2 {
 
   static #opening = false;
 
-  #what; // index of an area, "fx0" and so on for effects, "guard" or "breath"
+  #what; // index of an area, "fx0" and so on for effects, "eye0" for eyes, "eye" for one to be drawn, "guard" or "breath"
+  #shut = false; // the eyes are kept closed to look at the lids
   #tool = "brush";
   #brush = 70;
   #show = true;
@@ -81,6 +85,8 @@ export class Editor extends ApplicationV2 {
 
   /** "Keep still" holds back only what is painted: until then there is nothing to hold. */
   get #idle() { return this.#what === "guard" && this.movement.areas.every((area) => this.movement.empty(area)); }
+
+  get #eye() { return /^eye\d/.test(this.#what) ? this.movement.eyes[Number(this.#what.slice(3))] : null; }
 
   get #area() {
     const { areas, effects, guard } = this.movement, what = this.#what;
@@ -118,7 +124,9 @@ export class Editor extends ApplicationV2 {
     this.overlay.addEventListener("pointermove", (event) => this.#move(event));
     for (const type of ["pointerup", "pointercancel"]) this.overlay.addEventListener(type, (event) => {
       if (event.pointerId !== this.#drag?.id) return;
+      const drag = this.#drag;
       this.#drag = null;
+      this.#finish(drag);
       this.#panel();
     });
     this.overlay.addEventListener("pointerleave", () => { if (!this.#drag) this.#pointer = null; });
@@ -146,7 +154,7 @@ export class Editor extends ApplicationV2 {
     for (const view of new Set([window, this.element?.ownerDocument.defaultView])) view?.removeEventListener("keydown", this.#key, { capture: true });
     this.sizes?.disconnect();
     this.art?.destroy();
-    for (const texture of this.movement.textures) texture.destroy();
+    for (const texture of [...this.movement.textures, this.movement.sheet]) texture.destroy();
     this.texture?.destroy(true);
     // Shared textures, like the frames of the fire, outlive this window and would remember its video card for good
     for (const texture of [...this.renderer?.texture.managedTextures ?? []]) this.renderer.texture.destroyTexture(texture);
@@ -202,10 +210,11 @@ export class Editor extends ApplicationV2 {
    */
   async #build() {
     const { movement } = this, [MaskA, MaskB, FxA, FxB] = movement.textures;
-    const kinds = new Set(movement.effects.map(({ kind }) => kind));
-    const { paint, effects, ...rest } = structuredClone(movement.saved ?? { format: 1, size: movement.size, loop: 4 });
+    const kinds = this.#needed();
+    const { paint, effects, blink, ...rest } = structuredClone(movement.saved ?? { format: 1, size: movement.size, loop: 4 });
     const data = { ...rest, breath: movement.breath, paint: { parts: movement.areas, layers: { MaskA, MaskB } } };
-    if (kinds.size) data.effects = { parts: movement.effects, kinds: [...kinds], layers: { MaskA: FxA, MaskB: FxB } };
+    if (movement.eyes.length) data.blink = { parts: movement.eyes, rate: movement.often, layers: { Map: movement.sheet } };
+    if (movement.effects.length) data.effects = { parts: movement.effects, kinds: [...kinds].filter((kind) => kind !== "eyes"), layers: { MaskA: FxA, MaskB: FxB } };
     this.#building = true;
     this.#tried = [...kinds].sort().join();
     try {
@@ -216,6 +225,7 @@ export class Editor extends ApplicationV2 {
       if (!art) {
         kinds.clear();
         delete data.effects;
+        delete data.blink;
         art = await LiveArt.from(data, this.renderer);
       }
       if (this.#closed) return art.destroy();
@@ -232,9 +242,12 @@ export class Editor extends ApplicationV2 {
     ui.notifications.error(t("cannotShow", { reason: error.message }));
   }
 
+  /** What the shader must be able to draw. */
+  #needed() { return new Set([...this.movement.effects.map(({ kind }) => kind), ...this.movement.eyes.length ? ["eyes"] : []]); }
+
   /** Whether a kind has been added since the shader was made. A refused one is asked for again only after it was taken away. */
   #missing() {
-    const kinds = [...new Set(this.movement.effects.map(({ kind }) => kind))].sort();
+    const kinds = [...this.#needed()].sort();
     if (kinds.every((kind) => this.#kinds.has(kind))) this.#tried = null;
     else return kinds.join() !== this.#tried;
   }
@@ -243,7 +256,7 @@ export class Editor extends ApplicationV2 {
 
   #panel() {
     this.#sliding = false;
-    const { movement } = this, { areas, effects, breath } = movement, what = this.#what, area = this.#area;
+    const { movement } = this, { areas, effects, eyes, breath } = movement, what = this.#what, area = this.#area, eye = this.#eye;
     const row = (id, colour, icon, label, index) => `<li class="${what === id ? "active" : ""}">
       <button type="button" class="blt-row" data-action="pick" data-what="${id}" aria-pressed="${what === id}"><i class="${icon}" style="color:${colour}" inert></i><span>${label}</span></button>
       ${index === undefined ? "" : `<button type="button" class="icon fa-solid fa-trash" data-action="remove" data-index="${index}" data-tooltip="${t("remove")}" aria-label="${t("remove")}"></button>`}</li>`;
@@ -261,7 +274,13 @@ export class Editor extends ApplicationV2 {
       <div class="form-fields"><input type="range" id="blt-${name}" name="${name}" min="${min}" max="${max}" step="${step}" value="${value}"></div></div>`;
     const tool = (id, icon) => `<button type="button" data-action="tool" data-tool="${id}" aria-pressed="${this.#tool === id}"><i class="fa-solid ${icon}" inert></i> ${t(id)}</button>`;
     let settings;
-    if (this.#idle) settings = `<p class="hint">${t("guardIdle")}</p>`;
+    if (what === "eye") settings = `<p class="hint">${t("eyeNewHint")}</p>`;
+    else if (eye) {
+      settings = `<div class="blt-tools">${tool("points", "fa-up-down-left-right")}${tool("strand", "fa-slash")}</div>
+        ${slider("lid", 0.04, 0.4, 0.01, eye.lid)}${slider("often", 0.3, 3, 0.05, movement.often)}
+        <div class="blt-tools"><button type="button" data-action="shut" aria-pressed="${this.#shut}"><i class="fa-solid fa-eye-slash" inert></i> ${t("shut")}</button>${eye.strands.length ? `<button type="button" data-action="comb"><i class="fa-solid fa-trash" inert></i> ${t("comb")}</button>` : ""}</div>
+        <p class="hint">${t(this.#tool === "strand" ? "strandHint" : "eyeHint")}</p>`;
+    } else if (this.#idle) settings = `<p class="hint">${t("guardIdle")}</p>`;
     else if (area && isEffect(area)) {
       settings = `<div class="blt-tools">${tool("brush", "fa-paintbrush")}${tool("eraser", "fa-eraser")}<button type="button" data-action="fill" data-tooltip="${t("fillHint")}"><i class="fa-solid fa-fill-drip" inert></i> ${t("fill")}</button></div>
         ${slider("size", 10, 300, 2, this.#brush)}
@@ -284,8 +303,8 @@ export class Editor extends ApplicationV2 {
       .filter(({ name }) => /^(name|data-(action|what|tool|kind|index))$/.test(name)).map(({ name, value }) => `[${name}="${value}"]`).join("");
     panel.innerHTML = `<ul class="blt-list">
         ${row("breath", "var(--color-text-secondary)", "fa-solid fa-lungs", t("breath"))}${rows.join("")}
-        ${row("guard", css(GUARD), "fa-solid fa-lock", t("guard"))}${shown.join("")}</ul>
-      <div class="blt-buttons">${["hair", "cloth"].map((kind) => `<button type="button" data-action="add" data-kind="${kind}" ${areas.length < AREAS ? "" : "disabled"}><i class="fa-solid fa-plus" inert></i> ${t(kind)}</button>`).join("")}<button type="button" data-action="add" data-kind="glow" ${effects.length < EFFECTS ? "" : "disabled"}><i class="fa-solid fa-plus" inert></i> ${t("effect")}</button></div>
+        ${row("guard", css(GUARD), "fa-solid fa-lock", t("guard"))}${eyes.map((_, i) => row(`eye${i}`, "var(--color-text-secondary)", "fa-solid fa-eye", `${t("eye")} ${i + 1}`, `eye${i}`)).join("")}${shown.join("")}</ul>
+      <div class="blt-buttons blt-add">${["hair", "cloth"].map((kind) => `<button type="button" data-action="add" data-kind="${kind}" ${areas.length < AREAS ? "" : "disabled"}><i class="fa-solid fa-plus" inert></i> ${t(kind)}</button>`).join("")}<button type="button" data-action="add" data-kind="glow" ${effects.length < EFFECTS ? "" : "disabled"}><i class="fa-solid fa-plus" inert></i> ${t("effect")}</button><button type="button" data-action="add" data-kind="eye" ${eyes.length < EYES ? "" : "disabled"}><i class="fa-solid fa-plus" inert></i> ${t("eye")}</button></div>
       <hr>${settings}`;
     if (focus) (panel.querySelector(`${focus}:not(:disabled)`) ?? panel.querySelector(".active .blt-row"))?.focus({ preventScroll: true });
     this.element.querySelector("[data-action=undo]").disabled = !movement.canUndo;
@@ -293,12 +312,15 @@ export class Editor extends ApplicationV2 {
 
   #pick(what) {
     this.#what = /^\d+$/.test(what) ? Number(what) : what;
-    this.#tool = "brush";
+    this.#tool = this.#eye ? "points" : "brush";
+    this.#shut = false;
+    if (what.startsWith("eye")) this.#approach();
     this.#colour();
     this.#panel();
   }
 
   #add(kind) {
+    if (kind === "eye") return this.#pick("eye"); // it appears when its line is drawn
     this.movement.mark();
     const { areas, effects } = this.movement, added = this.movement.add(kind);
     this.#pick(isEffect(added) ? `fx${effects.length - 1}` : String(areas.length - 1));
@@ -307,6 +329,10 @@ export class Editor extends ApplicationV2 {
   #remove(index) {
     const { movement } = this, effect = index.startsWith("fx");
     movement.mark();
+    if (index.startsWith("eye")) {
+      movement.remove(movement.eyes[Number(index.slice(3))]);
+      return this.#pick(movement.eyes.length ? "eye0" : "breath");
+    }
     movement.remove(effect ? movement.effects[Number(index.slice(2))] : movement.areas[Number(index)]);
     const left = effect ? movement.effects : movement.areas;
     this.#pick(left.length ? effect ? "fx0" : "0" : "breath");
@@ -314,7 +340,7 @@ export class Editor extends ApplicationV2 {
 
   #undo() {
     this.movement.undo();
-    if (this.#what !== "breath" && !this.#area) this.#what = this.movement.areas.length ? 0 : "breath";
+    if (!["breath", "eye"].includes(this.#what) && !this.#area && !this.#eye) this.#what = this.movement.areas.length ? 0 : "breath";
     this.#colour();
     this.#panel();
   }
@@ -330,7 +356,9 @@ export class Editor extends ApplicationV2 {
       movement.mark();
       this.element.querySelector("[data-action=undo]").disabled = false;
     }
-    if (area) {
+    if (input.name === "often") movement.often = value;
+    else if (input.name === "lid") Object.assign(this.#eye, { lid: value, study: null });
+    else if (area) {
       area[input.name] = value;
       // The soft edge of hair and cloth depends on the strength, the reach of an effect on everything but its strength and colour
       if (isEffect(area) ? ["kind", "scale", "behind"].includes(input.name) : input.name === "reach") area.dirty = true;
@@ -374,10 +402,25 @@ export class Editor extends ApplicationV2 {
     this.#view = { scale, x: w / 2 - (left + right) / 2 * scale, y: h / 2 - (top + bottom) / 2 * scale };
   }
 
+  /** Eyes are small: bring the chosen one close, or the upper part of the figure if there is none yet. */
+  #approach() {
+    const [left, top, right, bottom] = this.movement.figure, { clientWidth: w, clientHeight: h } = this.stage;
+    const eye = this.#eye ?? this.movement.eyes[0];
+    if (eye) {
+      const { from, w: wide } = frame(eye), [x, y] = from(0.5, 0), scale = Math.min(8, this.#eye ? w / wide / 5 : Math.min(w, h) / (wide * 16)); // the far eye is narrow, the near one must still be in sight
+      this.#view = { scale, x: w / 2 - x * scale, y: h / 2 - y * scale };
+    } else { // the head may be at any side, so the whole width stays in sight
+      const scale = Math.min(w / (right - left), h / ((bottom - top) * 0.6)) * 0.9;
+      if (this.#view.scale >= scale * 0.99) return; // the user is there already
+      this.#view = { scale, x: w / 2 - (left + right) / 2 * scale, y: h * 0.05 - top * scale };
+    }
+    this.#centred = false;
+  }
+
   #zoom(event) {
     event.preventDefault();
     this.#centred = false;
-    const view = this.#view, scale = Math.min(8, Math.max(0.05, view.scale * Math.exp(-event.deltaY / 500))), k = scale / view.scale;
+    const view = this.#view, scale = Math.min(16, Math.max(0.05, view.scale * Math.exp(-event.deltaY / 500))), k = scale / view.scale;
     this.#view = { scale, x: event.offsetX - (event.offsetX - view.x) * k, y: event.offsetY - (event.offsetY - view.y) * k };
   }
 
@@ -389,6 +432,8 @@ export class Editor extends ApplicationV2 {
     this.overlay.setPointerCapture(id);
     const at = this.#at(event), { movement } = this, area = this.#area;
     if (event.button && !flipped) { this.#centred = false; this.#drag = { id, pan: [event.offsetX - this.#view.x, event.offsetY - this.#view.y] }; return; }
+    if (this.#what === "eye") { this.#drag = { id, line: [at, at] }; return; }
+    if (this.#eye) return this.#touch(id, at);
     if (!area) {
       const { cx, chest, belt, spread = [200, 110] } = movement.breath, near = 14 / this.#view.scale;
       const away = Math.hypot(at[0] - cx, at[1] - chest);
@@ -409,6 +454,32 @@ export class Editor extends ApplicationV2 {
     }
   }
 
+  /** Take a point of the eye, the whole eye, or start a line along a lock of hair over it. */
+  #touch(id, at) {
+    const eye = this.#eye, { movement } = this;
+    if (this.#tool === "strand") { this.#drag = { id, strand: [at] }; return; }
+    const [key, away] = ["inner", "outer", "top", "bottom"].map((name) => [name, Math.hypot(eye[name][0] - at[0], eye[name][1] - at[1])]).sort((a, b) => a[1] - b[1])[0];
+    const [s, h] = frame(eye).to(at), whole = s > 0 && s < 1 && Math.abs(h) < 0.5;
+    if (away > 14 / this.#view.scale && !whole) return;
+    movement.mark();
+    this.#drag = away > 14 / this.#view.scale ? { id, eye: at } : { id, point: key };
+  }
+
+  /** The line is finished: it becomes an eye or a lock. */
+  #finish({ line, strand, eye, point }) {
+    const { movement } = this, long = (p) => p.slice(1).reduce((sum, q, i) => sum + Math.hypot(q[0] - p[i][0], q[1] - p[i][1]), 0);
+    if (line && long(line) >= 8) {
+      movement.mark();
+      movement.addEye(...line);
+      this.#pick(`eye${movement.eyes.length - 1}`);
+    } else if (strand && long(strand) >= 4) {
+      movement.mark();
+      const step = Math.ceil(strand.length / 40); // a line needs no more points than that
+      const kept = strand.filter((_, i) => i % step === 0 || i === strand.length - 1).map((p) => p.map((v) => Math.round(v * 10) / 10));
+      Object.assign(this.#eye, { strands: [...this.#eye.strands, kept].slice(-3), study: null });
+    } else if ((eye || point) && this.#eye) this.#eye.study = null;
+  }
+
   #move(event) {
     const drag = this.#drag, { movement } = this;
     if (drag && event.pointerId !== drag.id) return; // another finger
@@ -416,6 +487,13 @@ export class Editor extends ApplicationV2 {
     if (!drag) return;
     if (drag.pan) { this.#view.x = event.offsetX - drag.pan[0]; this.#view.y = event.offsetY - drag.pan[1]; }
     else if (drag.handle) this.#breathe(drag, at);
+    else if (drag.line) drag.line[1] = at;
+    else if (drag.strand) drag.strand.push(at);
+    else if (drag.point) movement.moveEye(this.#eye, drag.point, at);
+    else if (drag.eye) {
+      for (const key of ["inner", "outer", "top", "bottom"]) this.#eye[key] = this.#eye[key].map((v, i) => Math.round((v + at[i] - drag.eye[i]) * 10) / 10);
+      drag.eye = at;
+    }
     else if (drag.arrow) this.#area.tip = at.map(Math.round);
     else {
       const [x, y] = drag.last, far = Math.hypot(at[0] - x, at[1] - y), steps = Math.ceil(far / Math.max(4, this.#brush / 8));
@@ -459,9 +537,12 @@ export class Editor extends ApplicationV2 {
     art.data.breath = movement.breath;
     art.data.paint.parts = movement.areas;
     if (art.data.effects) art.data.effects.parts = movement.effects;
+    if (art.data.blink) Object.assign(art.data.blink, { parts: movement.eyes, rate: movement.often });
     if (!this.#building && this.#missing()) this.#build().catch((error) => this.#refused(error));
     art.tune();
-    art.draw(null, this.texture, performance.now() / 1000, this.#view);
+    // Points can only be set on an eye that stands still
+    const eyes = String(this.#what).startsWith("eye"), busy = this.#what === "eye" || this.#drag?.point || this.#drag?.eye || this.#drag?.strand;
+    art.draw(null, this.texture, performance.now() / 1000, this.#view, { calm: eyes, shut: busy ? 0 : this.#shut ? 1 : null });
     this.#overlay();
   };
 
@@ -481,6 +562,15 @@ export class Editor extends ApplicationV2 {
       }
     };
     const ring = (x, y, r) => { pen.moveTo(x + r, y); pen.arc(x, y, r, 0, 2 * Math.PI); };
+    if (this.#what === "eye") {
+      const ends = this.#drag?.line;
+      if (ends) line(() => { pen.moveTo(...ends[0]); pen.lineTo(...ends[1]); for (const end of ends) ring(...end, 4 / view.scale); });
+      return;
+    }
+    if (this.#eye) {
+      if (this.#show) this.#outline(this.#eye, line, ring);
+      return;
+    }
     if (!area) {
       const { cx, chest, belt, spread = [200, 110] } = movement.breath;
       line(() => { ring(cx, chest, spread[0]); pen.moveTo(cx - spread[0] * 1.5, belt); pen.lineTo(cx + spread[0] * 1.5, belt); });
@@ -495,5 +585,18 @@ export class Editor extends ApplicationV2 {
       });
     }
     if (this.#pointer && this.#tool !== "arrow" && !this.#drag?.pan) line(() => ring(...this.#pointer, this.#brush / 2));
+  }
+
+  /** The eye as the module understands it: its corners, lids and locks of hair. */
+  #outline(eye, line, ring) {
+    const { pen } = this, f = frame(eye), r = 5 / this.#view.scale, arch = (s, top) => 1 - (s < top ? (top - s) / top : (s - top) / (1 - top)) ** 2;
+    const strands = [...eye.strands, ...this.#drag?.strand ? [this.#drag.strand] : []];
+    line(() => {
+      if (!this.#shut || this.#drag) for (const [h, top] of [[f.hu, f.su], [f.hl, f.sl]]) {
+        for (let i = 0; i <= 24; i++) pen[i ? "lineTo" : "moveTo"](...f.from(i / 24, h * arch(i / 24, top)));
+      }
+      if (this.#tool === "points") for (const p of [eye.inner, eye.outer, f.from(f.su, f.hu), f.from(f.sl, f.hl)]) ring(...p, r);
+      else for (const strand of strands) strand.forEach((p, i) => pen[i ? "lineTo" : "moveTo"](...p));
+    });
   }
 }

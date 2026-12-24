@@ -54,5 +54,15 @@
   "BLT.Editor.shimmer": "Shimmer",
   "BLT.Editor.lightning": "Lightning",
   "BLT.Editor.bubbles": "Bubbles",
-  "BLT.Editor.snow": "Snow"
+  "BLT.Editor.snow": "Snow",
+  "BLT.Editor.eye": "Eye",
+  "BLT.Editor.points": "Points",
+  "BLT.Editor.strand": "Lock",
+  "BLT.Editor.shut": "Close",
+  "BLT.Editor.comb": "Remove Locks",
+  "BLT.Editor.lid": "Lid Height",
+  "BLT.Editor.often": "Frequency",
+  "BLT.Editor.eyeNewHint": "Draw a line across the eye, from the corner at the nose to the corner at the temple. The mouse wheel zooms in.",
+  "BLT.Editor.eyeHint": "Drag the points to the corners of the eye and to the middle of the upper and lower lids.",
+  "BLT.Editor.strandHint": "If a lock of hair falls over the eye, draw a line along it: the lid will go under the hair."
 }

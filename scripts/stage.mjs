@@ -134,7 +134,7 @@ export class Stage {
         if (slot) this.#drop(slot);
         slot = cast.slots[i] = { texture: this.#canvasFor(still, need), enough: now, seen: now, frames: slot?.frames ?? 0 };
       }
-      cast.art.draw(slot.texture, still, now / 1000 + OFFSETS[i] * cast.art.data.loop);
+      cast.art.draw(slot.texture, still, now / 1000 + OFFSETS[i] * cast.art.data.loop, undefined, { seen: side });
       slot.frames++;
       slot.seen = now;
     }

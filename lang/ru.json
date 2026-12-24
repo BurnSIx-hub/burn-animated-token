@@ -54,5 +54,15 @@
   "BLT.Editor.shimmer": "Мерцание",
   "BLT.Editor.lightning": "Молнии",
   "BLT.Editor.bubbles": "Пузыри",
-  "BLT.Editor.snow": "Снег"
+  "BLT.Editor.snow": "Снег",
+  "BLT.Editor.eye": "Глаз",
+  "BLT.Editor.points": "Точки",
+  "BLT.Editor.strand": "Прядь",
+  "BLT.Editor.shut": "Закрыть",
+  "BLT.Editor.comb": "Убрать пряди",
+  "BLT.Editor.lid": "Высота века",
+  "BLT.Editor.often": "Частота",
+  "BLT.Editor.eyeNewHint": "Проведите линию через глаз: от уголка у носа к уголку у виска. Колесо мыши приближает.",
+  "BLT.Editor.eyeHint": "Перетащите точки на уголки глаза и на середину верхнего и нижнего века.",
+  "BLT.Editor.strandHint": "Если на глаз падает прядь, проведите по ней линию: веко пройдёт под волосами."
 }

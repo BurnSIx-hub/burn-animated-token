@@ -24,3 +24,5 @@
 .blt-editor .hint { margin: 0; }
 .blt-editor footer { display: flex; flex-direction: column; gap: 8px; }
 .blt-editor .blt-buttons button.bright { text-transform: none; }
+.blt-editor .blt-add { flex-wrap: wrap; }
+.blt-editor .blt-add button { flex: 1 1 40%; }

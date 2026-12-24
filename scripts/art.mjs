@@ -1,5 +1,6 @@
 import { VERTEX, PARTS, fragment } from "./shader.mjs";
 import { EFFECTS, sound as soundEffect, tuneEffects } from "./effects.mjs";
+import { blank, frame, shut, sound as soundBlink, tuneBlink } from "./blink.mjs";
 import { cold, frames } from "./fire.mjs";
 import { built } from "./compile.mjs";
 
@@ -47,6 +48,8 @@ export class LiveArt {
     return !effects || (Array.isArray(effects.parts) && effects.parts.length <= EFFECTS && !!effects.layers && effects.parts.every(soundEffect));
   }
 
+  static soundBlink({ blink }) { return soundBlink(blink); }
+
   /** Uniforms may only be numbers or lists of them, layers only pictures inside the file itself. */
   static #plain(part) {
     if (part == null) return true;
@@ -67,13 +70,19 @@ export class LiveArt {
       console.warn(`burn-animated-token | ${url}: the effects are damaged or made in a newer version, the token moves without them`);
       delete data.effects;
     }
-    try { return await LiveArt.from(data); }
-    catch (error) {
-      if (!data.effects) throw error;
-      console.warn(`burn-animated-token | ${url}: the effects cannot be shown, the token moves without them:`, error.message);
-      delete data.effects;
-      return LiveArt.from(data);
+    if (!LiveArt.soundBlink(data)) {
+      console.warn(`burn-animated-token | ${url}: the eyes are damaged or made in a newer version, the token moves without blinking`);
+      delete data.blink;
     }
+    for (const [part, name] of [["blink", "eyes"], ["effects", "effects"]]) {
+      if (!data[part]) continue;
+      try { return await LiveArt.from(data); }
+      catch (error) {
+        console.warn(`burn-animated-token | ${url}: the ${name} cannot be shown, the token moves without them:`, error.message);
+        delete data[part];
+      }
+    }
+    return LiveArt.from(data);
   }
 
   /** @param {PIXI.Renderer} [renderer]  Who will draw it, the scene by default */
@@ -99,7 +108,7 @@ export class LiveArt {
       image: PIXI.Texture.EMPTY, size: [width, height], turn: 0, level: 0, imageLevel: 0, inhale: 0,
       breath: [0, 0, 0, 1], chest: [0, 0], spread: [1, 1], paintArrow: new Float32Array(20), paintMove: new Float32Array(20),
       fxColour: new Float32Array(EFFECTS * 4), fxMove: new Float32Array(EFFECTS * 4), fxCount: 0,
-      dropA: [0, 0, 1, 1], dropB: [0, 0, 1, 1], dropAlpha: [0, 0]
+      dropA: [0, 0, 1, 1], dropB: [0, 0, 1, 1], dropAlpha: [0, 0], ...blank()
     };
     this.tune();
     // Everything a part lists is a uniform named after it: hair.box → hairBox
@@ -153,7 +162,9 @@ export class LiveArt {
     throw new Error("the video card did not accept the shader");
   }
 
-  /** Take over the breathing, the painted areas and the effects after they change. */
+  #eye = 0; // width of the largest eye
+
+  /** Take over the breathing, the eyes, the painted areas and the effects after they change. */
   tune() {
     const { uniforms, data } = this, { rise, wide, top, belt, cx, chest, spread } = data.breath;
     uniforms.breath = [rise, wide, top, belt];
@@ -161,6 +172,8 @@ export class LiveArt {
     uniforms.spread = spread ?? [200, 110];
     tuneEffects(data.effects?.parts ?? [], uniforms);
     uniforms.fxCount = data.effects?.parts.length ?? 0;
+    tuneBlink(data.blink?.parts ?? [], uniforms);
+    this.#eye = Math.max(0, ...(data.blink?.parts ?? []).map((eye) => frame(eye).w));
     uniforms.paintMove.fill(0);
     for (const [i, { kind, reach, root, tip }] of (data.paint?.parts ?? []).entries()) {
       const x = tip[0] - root[0], y = tip[1] - root[1], length = Math.hypot(x, y) || 1;
@@ -175,8 +188,10 @@ export class LiveArt {
    * @param {PIXI.Texture} image   The still picture of the token
    * @param {number} seconds
    * @param {{x: number, y: number, scale: number}} [view]  Where the picture is on the screen
+   * @param {{seen?: number, shut?: number|null, calm?: boolean}} [how]  `seen` is the longest side of the token in screen pixels,
+   *   `shut` closes the eyes this far instead of blinking, `calm` holds everything else still
    */
-  draw(target, image, seconds, view) {
+  draw(target, image, seconds, view, { seen, shut: closed = null, calm = false } = {}) {
     const { uniforms, data, renderer } = this, t = (seconds / data.loop) % 1;
     const wide = target ? target.baseTexture.realWidth : data.size[0] * view.scale * renderer.resolution;
     uniforms.image = image;
@@ -194,12 +209,26 @@ export class LiveArt {
       uniforms.fxMove[i * 4 + 1] = turn + 13 * i;
     }
     if (data.drop) this.#drip(t);
+    if (data.blink) {
+      uniforms.blinkSeen = (seen ?? wide / data.size[0] * Math.max(...data.size)) / Math.max(...data.size);
+      uniforms.blinkShut = closed ?? shut(seconds, data.blink, uniforms.blinkSeen * this.#eye);
+    }
+    const moving = calm ? this.#hold() : null;
     if (target) this.quad.scale.set(target.width / data.size[0], target.height / data.size[1]);
     else {
       this.quad.scale.set(view.scale);
       this.quad.position.set(view.x, view.y);
     }
     renderer.render(this.quad, { renderTexture: target ?? undefined, clear: true });
+    if (moving) Object.assign(uniforms, moving);
+  }
+
+  /** Nothing sways or breathes in this one picture. @returns {object} What to put back after it is drawn */
+  #hold() {
+    const { uniforms } = this, still = { inhale: 0, paintMove: new Float32Array(20), hairAmp: [0, 0], fringeAmp: 0, tailAmp: 0, capeAmp: 0 };
+    const moving = Object.fromEntries(Object.keys(still).filter((key) => key in uniforms).map((key) => [key, uniforms[key]]));
+    for (const key of Object.keys(moving)) uniforms[key] = still[key];
+    return moving;
   }
 
   /** The drop grows on the tip, stretches, falls and fades while the next one gathers. */
