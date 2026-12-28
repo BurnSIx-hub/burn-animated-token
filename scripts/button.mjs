@@ -38,7 +38,8 @@ export function addButton(app, form, refresh) {
     const names = FIELDS.filter((name) => value(name) === src);
     if (missing || !names.length) names.push("ring.subject.texture"); // Foundry looked for the subject itself
     const { prototype } = app.options, owner = prototype ? prototype.parent : app.document;
-    Editor.open(src, async (live) => {
+    const token = prototype ? prototype.parent.prototypeToken : app.document, scale = ring ? token.ring.subject.scale : Math.abs(token.texture.scaleX);
+    Editor.open(src, scale, async (live) => {
       const now = await current(owner);
       if (!now) {
         ui.notifications.warn(game.i18n.format("BLT.Editor.noToken", { src: plain(live) }));

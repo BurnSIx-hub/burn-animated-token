@@ -49,13 +49,27 @@ Effects are drawn in the token's picture, so they do not light up the scene and 
 
 **Frequency** sets how often the token blinks. The pauses always differ, so tokens on a scene do not blink in step.
 
+**Light in the Eyes** sets how brightly a slow glint shines on the iris as it wanders. The module looks for the iris by itself. If it was not found or the circle is off, choose **Iris**, press on the pupil and pull to its edge.
+
+## Living ring
+
+Press **Ring** and choose the kind: dawn, gemstones, shards, embers, ice, vine, chains, water or a black hole. The ring appears where Foundry has its own and takes its place, the figure stays in front of it. Drag the ring to move it, pull its outer edge to change the size.
+
+Another **Color** repaints the sky, the gemstones, the runes, the fire, the ice, the chains, the water or the gas around the black hole. Gold stays gold, and on the vine only the leaves change. The arrow button brings the usual colors back. **Background** sets how dark it is inside the ring.
+
+If the usual ring is on, the living one flashes along with it, for example at damage or healing. Its settings do not change. Turn the animation off, and it comes back.
+
+## Wind
+
+**Gusts** decide how uneven the wind is in each area of hair and cloth: at zero they sway evenly, at the maximum they calm down and then flutter to one side.
+
 ## Ready-made live tokens
 
 Put both files side by side and choose `Name.live.webp` as the token's picture. If the ring is on, set the same file as the ring's picture too.
 
-The ring, rotation, tint, hiding and different looks work as with any token. Without the module `Name.live.webp` is still an ordinary picture.
+Rotation, tint, hiding and different looks work as with any token. Without the module `Name.live.webp` is still an ordinary picture.
 
-The animation can be turned off in the module's settings. Each player decides for themselves.
+The animation can be turned off in the module's settings. Each player decides for themselves. On a weak computer try **Light Animation** there first: living tokens are slightly less sharp and, when the game is slow, drawn less often, but stay alive.
 
 ## Limitations
 
@@ -64,5 +78,6 @@ The animation can be turned off in the module's settings. Each player decides fo
 - An effect fades out at the very edge of the picture. If the token is cropped tightly, an aura or smoke will be cut short: leave some empty space around the figure.
 - If a token takes a random picture from a set (`Goblin*.webp`), live copies in the same folder get into the set too. Keep them elsewhere.
 - On very dark or tiny eyes blinking is hardly visible. Eyes behind glasses come out badly.
+- The module does not find the iris in dark, tiny or glowing eyes. Circle it yourself or leave the eyes as they are.
 - Video tokens (webm) are left alone.
 - Not checked: a weak computer, Safari, a real graphics tablet.

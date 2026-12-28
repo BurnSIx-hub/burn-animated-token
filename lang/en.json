@@ -1,6 +1,8 @@
 {
   "BLT.Settings.enabled.name": "Token Animation",
   "BLT.Settings.enabled.hint": "Animate tokens that come with a motion map: they breathe, their hair and cloth sway. When off, they stay ordinary pictures.",
+  "BLT.Settings.light.name": "Light Animation",
+  "BLT.Settings.light.hint": "For weak computers. Living tokens and their rings are slightly less sharp, and when the game is slow they are also drawn less often. They still move across the map just as smoothly.",
   "BLT.Editor.open": "Bring to Life",
   "BLT.Editor.title": "Bring Token to Life",
   "BLT.Editor.breath": "Breathing",
@@ -65,5 +67,21 @@
   "BLT.Editor.eyeNewHint": "Draw a line across the eye, from the corner at the nose to the corner at the temple. The mouse wheel zooms in.",
   "BLT.Editor.eyeHint": "Drag the points to the corners of the eye and to the middle of the upper and lower lids.",
   "BLT.Editor.strandHint": "If a lock of hair falls over the eye, draw a line along it: the lid will go under the hair.",
-  "BLT.Editor.strandMany": "An eye can have no more than {count} locks of hair. Remove Locks clears them all."
+  "BLT.Editor.strandMany": "An eye can have no more than {count} locks of hair. Remove Locks clears them all.",
+  "BLT.Editor.ring": "Ring",
+  "BLT.Editor.dawn": "Dawn",
+  "BLT.Editor.gems": "Gemstones",
+  "BLT.Editor.shards": "Shards",
+  "BLT.Editor.embers": "Embers",
+  "BLT.Editor.ice": "Ice",
+  "BLT.Editor.vine": "Vine",
+  "BLT.Editor.chains": "Chains",
+  "BLT.Editor.water": "Water",
+  "BLT.Editor.hole": "Black Hole",
+  "BLT.Editor.back": "Background",
+  "BLT.Editor.ringHint": "A living ring takes the place of the usual one. Drag it to where it belongs, pull its outer edge to change the size.",
+  "BLT.Editor.gust": "Gusts",
+  "BLT.Editor.gleam": "Light in the Eyes",
+  "BLT.Editor.iris": "Iris",
+  "BLT.Editor.irisHint": "Circle the iris: press on the pupil and pull to its edge. A light will slowly wander over it."
 }

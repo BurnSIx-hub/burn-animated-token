@@ -1,6 +1,7 @@
-import { LiveArt } from "./art.mjs";
+import { GUST, LiveArt } from "./art.mjs";
 import { EYES, STRANDS, frame } from "./blink.mjs";
 import { EFFECTS, KINDS, colourOf, isEffect } from "./effects.mjs";
+import { RINGS, edges, ringColour } from "./ring.mjs";
 import { AREAS, Movement } from "./movement.mjs";
 import { locate, readPicture, save } from "./files.mjs";
 
@@ -26,7 +27,7 @@ export class Editor extends ApplicationV2 {
       fill: function () { this.movement.mark(); this.movement.fill(this.#area); this.#panel(); },
       shut: function () { this.#shut = !this.#shut; this.#panel(); },
       comb: function () { this.movement.mark(); Object.assign(this.#eye, { strands: [], study: null }); this.#panel(); },
-      natural: function () { this.movement.mark(); this.#area.colour = null; this.#colour(); this.#panel(); },
+      natural: function () { this.movement.mark(); (this.#area ?? this.movement.ring).colour = null; this.#colour(); this.#panel(); },
       undo: function () { this.#undo(); },
       fit: function () { this.#fit(); },
       save: function () { return this.#save(); }
@@ -35,9 +36,10 @@ export class Editor extends ApplicationV2 {
 
   /**
    * @param {string} src                         Picture of the token
+   * @param {number} scale                      How many times the picture is larger than the frame of the token
    * @param {(src: string) => Promise} apply     Puts the live picture into the token, gives false if it is gone
    */
-  static async open(src, apply) {
+  static async open(src, scale, apply) {
     if (Editor.#opening) return;
     Editor.#opening = true;
     let editor;
@@ -58,7 +60,7 @@ export class Editor extends ApplicationV2 {
       else if (movement.lost.size) ui.notifications.warn(t("paintLost"));
       if (!movement.areas.length && !place.saved) movement.add("hair");
       editor = new Editor();
-      Object.assign(editor, { apply, place, picture, movement });
+      Object.assign(editor, { apply, scale, place, picture, movement });
       editor.#what = movement.areas.length ? 0 : "breath";
       await editor.render({ force: true });
     } catch (error) {
@@ -70,7 +72,7 @@ export class Editor extends ApplicationV2 {
 
   static #opening = false;
 
-  #what; // index of an area, "fx0" and so on for effects, "eye0" for eyes, "eye" for one to be drawn, "guard" or "breath"
+  #what; // index of an area, "fx0" and so on for effects, "eye0" for eyes, "eye" for one to be drawn, "guard", "ring" or "breath"
   #shut = false; // the eyes are kept closed to look at the lids
   #tool = "brush";
   #brush = 70;
@@ -87,6 +89,8 @@ export class Editor extends ApplicationV2 {
   get #idle() { return this.#what === "guard" && this.movement.areas.every((area) => this.movement.empty(area)); }
 
   get #eye() { return /^eye\d/.test(this.#what) ? this.movement.eyes[Number(this.#what.slice(3))] : null; }
+
+  get #ring() { return this.#what === "ring" ? this.movement.ring : null; }
 
   get #area() {
     const { areas, effects, guard } = this.movement, what = this.#what;
@@ -211,10 +215,11 @@ export class Editor extends ApplicationV2 {
   async #build() {
     const { movement } = this, [MaskA, MaskB, FxA, FxB] = movement.textures;
     const kinds = this.#needed();
-    const { paint, effects, blink, ...rest } = structuredClone(movement.saved ?? { format: 1, size: movement.size, loop: 4 });
+    const { paint, effects, blink, ring, ...rest } = structuredClone(movement.saved ?? { format: 1, size: movement.size, loop: 4 });
     const data = { ...rest, breath: movement.breath, paint: { parts: movement.areas, layers: { MaskA, MaskB } } };
-    if (movement.eyes.length) data.blink = { parts: movement.eyes, rate: movement.often, layers: { Map: movement.sheet } };
-    if (movement.effects.length) data.effects = { parts: movement.effects, kinds: [...kinds].filter((kind) => kind !== "eyes"), layers: { MaskA: FxA, MaskB: FxB } };
+    if (movement.eyes.length) data.blink = { parts: movement.eyes, rate: movement.often, gleam: movement.gleam, layers: { Map: movement.sheet } };
+    if (movement.effects.length) data.effects = { parts: movement.effects, kinds: [...kinds].filter((kind) => Object.hasOwn(KINDS, kind)), layers: { MaskA: FxA, MaskB: FxB } };
+    if (movement.ring) data.ring = { ...movement.ring };
     this.#building = true;
     this.#tried = [...kinds].sort().join();
     try {
@@ -226,6 +231,7 @@ export class Editor extends ApplicationV2 {
         kinds.clear();
         delete data.effects;
         delete data.blink;
+        delete data.ring;
         art = await LiveArt.from(data, this.renderer);
       }
       if (this.#closed) return art.destroy();
@@ -243,7 +249,7 @@ export class Editor extends ApplicationV2 {
   }
 
   /** What the shader must be able to draw. */
-  #needed() { return new Set([...this.movement.effects.map(({ kind }) => kind), ...this.movement.eyes.length ? ["eyes"] : []]); }
+  #needed() { return new Set([...this.movement.effects.map(({ kind }) => kind), ...this.movement.eyes.length ? ["eyes"] : [], ...this.movement.ring ? [`ring-${this.movement.ring.kind}`] : []]); }
 
   /** Whether a kind has been added since the shader was made. A refused one is asked for again only after it was taken away. */
   #missing() {
@@ -256,7 +262,7 @@ export class Editor extends ApplicationV2 {
 
   #panel() {
     this.#sliding = false;
-    const { movement } = this, { areas, effects, eyes, breath } = movement, what = this.#what, area = this.#area, eye = this.#eye;
+    const { movement } = this, { areas, effects, eyes, breath } = movement, what = this.#what, area = this.#area, eye = this.#eye, ring = this.#ring;
     const row = (id, colour, icon, label, index) => `<li class="${what === id ? "active" : ""}">
       <button type="button" class="blt-row" data-action="pick" data-what="${id}" aria-pressed="${what === id}"><i class="${icon}" style="color:${colour}" inert></i><span>${label}</span></button>
       ${index === undefined ? "" : `<button type="button" class="icon fa-solid fa-trash" data-action="remove" data-index="${index}" data-tooltip="${t("remove")}" aria-label="${t("remove")}"></button>`}</li>`;
@@ -273,20 +279,23 @@ export class Editor extends ApplicationV2 {
     const slider = (name, min, max, step, value) => `<div class="form-group"><label for="blt-${name}">${t(name)}</label>
       <div class="form-fields"><input type="range" id="blt-${name}" name="${name}" min="${min}" max="${max}" step="${step}" value="${value}"></div></div>`;
     const tool = (id, icon) => `<button type="button" data-action="tool" data-tool="${id}" aria-pressed="${this.#tool === id}"><i class="fa-solid ${icon}" inert></i> ${t(id)}</button>`;
+    const kindOf = (all, kind) => `<div class="form-group"><label for="blt-kind">${t("kind")}</label><div class="form-fields"><select id="blt-kind" name="kind">${Object.keys(all).map((name) => `<option value="${name}" ${name === kind ? "selected" : ""}>${t(name)}</option>`).join("")}</select></div></div>`;
+    const colourIs = (value, picked) => `<div class="form-group"><label for="blt-colour">${t("colour")}</label><div class="form-fields"><input type="color" id="blt-colour" name="colour" value="${value}">
+          <button type="button" class="icon fa-solid fa-rotate-left" data-action="natural" data-tooltip="${t("natural")}" aria-label="${t("natural")}" ${picked ? "" : "disabled"}></button></div></div>`;
     let settings;
     if (what === "eye") settings = `<p class="hint">${t("eyeNewHint")}</p>`;
     else if (eye) {
-      settings = `<div class="blt-tools">${tool("points", "fa-up-down-left-right")}${tool("strand", "fa-slash")}</div>
-        ${slider("lid", 0.04, 0.4, 0.01, eye.lid)}${slider("often", 0.3, 3, 0.05, movement.often)}
+      settings = `<div class="blt-tools">${tool("points", "fa-up-down-left-right")}${tool("strand", "fa-slash")}${tool("iris", "fa-circle-dot")}</div>
+        ${slider("lid", 0.04, 0.4, 0.01, eye.lid)}${slider("often", 0.3, 3, 0.05, movement.often)}${slider("gleam", 0, 1, 0.05, movement.gleam)}
         <div class="blt-tools"><button type="button" data-action="shut" aria-pressed="${this.#shut}"><i class="fa-solid fa-eye-slash" inert></i> ${t("shut")}</button>${eye.strands.length ? `<button type="button" data-action="comb"><i class="fa-solid fa-trash" inert></i> ${t("comb")}</button>` : ""}</div>
-        <p class="hint">${t(this.#tool === "strand" ? "strandHint" : "eyeHint")}</p>`;
+        <p class="hint">${t({ strand: "strandHint", iris: "irisHint" }[this.#tool] ?? "eyeHint")}</p>`;
+    } else if (ring) {
+      settings = `${kindOf(RINGS, ring.kind)}${colourIs(ringColour(ring), ring.colour)}${slider("speed", 0.1, 4, 0.05, ring.speed)}${slider("back", 0, 1, 0.05, ring.back)}<p class="hint">${t("ringHint")}</p>`;
     } else if (this.#idle) settings = `<p class="hint">${t("guardIdle")}</p>`;
     else if (area && isEffect(area)) {
       settings = `<div class="blt-tools">${tool("brush", "fa-paintbrush")}${tool("eraser", "fa-eraser")}<button type="button" data-action="fill" data-tooltip="${t("fillHint")}"><i class="fa-solid fa-fill-drip" inert></i> ${t("fill")}</button></div>
         ${slider("size", 10, 300, 2, this.#brush)}
-        <div class="form-group"><label for="blt-kind">${t("kind")}</label><div class="form-fields"><select id="blt-kind" name="kind">${Object.keys(KINDS).map((kind) => `<option value="${kind}" ${kind === area.kind ? "selected" : ""}>${t(kind)}</option>`).join("")}</select></div></div>
-        <div class="form-group"><label for="blt-colour">${t("colour")}</label><div class="form-fields"><input type="color" id="blt-colour" name="colour" value="${colourOf(area)}">
-          <button type="button" class="icon fa-solid fa-rotate-left" data-action="natural" data-tooltip="${t("natural")}" aria-label="${t("natural")}" ${area.colour ? "" : "disabled"}></button></div></div>
+        ${kindOf(KINDS, area.kind)}${colourIs(colourOf(area), area.colour)}
         ${slider("scale", 0.4, 2.5, 0.05, area.scale)}${slider("reach", 0.1, 2, 0.05, area.reach)}${slider("speed", 0.1, 3, 0.05, area.speed)}
         <label class="checkbox"><input type="checkbox" name="behind" ${area.behind ? "checked" : ""}> ${t("behind")}</label>
         <p class="hint">${t("effectHint")}</p>`;
@@ -295,7 +304,7 @@ export class Editor extends ApplicationV2 {
       if (free && this.#tool === "arrow") this.#tool = "brush";
       settings = `<div class="blt-tools">${tool("brush", "fa-paintbrush")}${tool("eraser", "fa-eraser")}${free ? "" : tool("arrow", "fa-arrow-down-long")}</div>
         ${slider("size", 10, 300, 2, this.#brush)}
-        ${free ? "" : slider("reach", 2, 40, 1, area.reach) + slider("speed", 0.25, 3, 0.05, area.speed)}
+        ${free ? "" : slider("reach", 2, 40, 1, area.reach) + slider("speed", 0.25, 3, 0.05, area.speed) + slider("gust", 0, 1, 0.05, area.gust ?? GUST)}
         <p class="hint">${t(free ? "guardHint" : this.#tool === "arrow" ? "arrowHint" : "areaHint")}</p>`;
     } else settings = `${slider("reach", 0, 20, 0.5, breath.rise)}${slider("speed", 0.25, 3, 0.05, breath.rate ?? 1)}<p class="hint">${t("breathHint")}</p>`;
     const panel = this.element.querySelector(".blt-panel"), { activeElement } = panel.ownerDocument;
@@ -303,8 +312,8 @@ export class Editor extends ApplicationV2 {
       .filter(({ name }) => /^(name|data-(action|what|tool|kind|index))$/.test(name)).map(({ name, value }) => `[${name}="${value}"]`).join("");
     panel.innerHTML = `<ul class="blt-list">
         ${row("breath", "var(--color-text-secondary)", "fa-solid fa-lungs", t("breath"))}${rows.join("")}
-        ${row("guard", css(GUARD), "fa-solid fa-lock", t("guard"))}${eyes.map((_, i) => row(`eye${i}`, "var(--color-text-secondary)", "fa-solid fa-eye", `${t("eye")} ${i + 1}`, `eye${i}`)).join("")}${shown.join("")}</ul>
-      <div class="blt-buttons blt-add">${["hair", "cloth"].map((kind) => `<button type="button" data-action="add" data-kind="${kind}" ${areas.length < AREAS ? "" : "disabled"}><i class="fa-solid fa-plus" inert></i> ${t(kind)}</button>`).join("")}<button type="button" data-action="add" data-kind="glow" ${effects.length < EFFECTS ? "" : "disabled"}><i class="fa-solid fa-plus" inert></i> ${t("effect")}</button><button type="button" data-action="add" data-kind="eye" ${eyes.length < EYES ? "" : "disabled"}><i class="fa-solid fa-plus" inert></i> ${t("eye")}</button></div>
+        ${row("guard", css(GUARD), "fa-solid fa-lock", t("guard"))}${eyes.map((_, i) => row(`eye${i}`, "var(--color-text-secondary)", "fa-solid fa-eye", `${t("eye")} ${i + 1}`, `eye${i}`)).join("")}${shown.join("")}${movement.ring ? row("ring", ringColour(movement.ring), `fa-solid ${RINGS[movement.ring.kind].icon}`, t("ring"), "ring") : ""}</ul>
+      <div class="blt-buttons blt-add">${["hair", "cloth"].map((kind) => `<button type="button" data-action="add" data-kind="${kind}" ${areas.length < AREAS ? "" : "disabled"}><i class="fa-solid fa-plus" inert></i> ${t(kind)}</button>`).join("")}<button type="button" data-action="add" data-kind="glow" ${effects.length < EFFECTS ? "" : "disabled"}><i class="fa-solid fa-plus" inert></i> ${t("effect")}</button><button type="button" data-action="add" data-kind="eye" ${eyes.length < EYES ? "" : "disabled"}><i class="fa-solid fa-plus" inert></i> ${t("eye")}</button><button type="button" data-action="add" data-kind="ring" ${movement.ring ? "disabled" : ""}><i class="fa-solid fa-plus" inert></i> ${t("ring")}</button></div>
       <hr>${settings}`;
     if (focus) (panel.querySelector(`${focus}:not(:disabled)`) ?? panel.querySelector(".active .blt-row"))?.focus({ preventScroll: true });
     this.element.querySelector("[data-action=undo]").disabled = !movement.canUndo;
@@ -323,6 +332,11 @@ export class Editor extends ApplicationV2 {
   #add(kind) {
     if (kind === "eye") return this.#pick("eye"); // it appears when its line is drawn
     this.movement.mark();
+    if (kind === "ring") {
+      this.movement.addRing(this.scale);
+      this.#fit();
+      return this.#pick("ring");
+    }
     const { areas, effects } = this.movement, added = this.movement.add(kind);
     this.#pick(isEffect(added) ? `fx${effects.length - 1}` : String(areas.length - 1));
   }
@@ -330,6 +344,10 @@ export class Editor extends ApplicationV2 {
   #remove(index) {
     const { movement } = this, effect = index.startsWith("fx");
     movement.mark();
+    if (index === "ring") {
+      movement.ring = null;
+      return this.#pick(movement.areas.length ? "0" : "breath");
+    }
     if (index.startsWith("eye")) {
       movement.remove(movement.eyes[Number(index.slice(3))]);
       return this.#pick(movement.eyes.length ? "eye0" : "breath");
@@ -343,7 +361,7 @@ export class Editor extends ApplicationV2 {
     const { movement } = this;
     this.#drag = null;
     movement.undo();
-    if (!["breath", "eye"].includes(this.#what) && !this.#area && !this.#eye) {
+    if (!["breath", "eye"].includes(this.#what) && !this.#area && !this.#eye && !this.#ring) {
       return this.#pick(String(this.#what).startsWith("eye") && movement.eyes.length ? "eye0" : movement.areas.length ? "0" : "breath");
     }
     this.#colour();
@@ -361,8 +379,9 @@ export class Editor extends ApplicationV2 {
       movement.mark();
       this.element.querySelector("[data-action=undo]").disabled = false;
     }
-    if (input.name === "often") movement.often = value;
+    if (["often", "gleam"].includes(input.name)) movement[input.name] = value;
     else if (input.name === "lid") movement.liftLid(this.#eye, value);
+    else if (this.#ring) this.#ring[input.name] = value;
     else if (area) {
       area[input.name] = value;
       // The soft edge of hair and cloth depends on the strength, the reach of an effect on everything but its strength and colour
@@ -400,10 +419,11 @@ export class Editor extends ApplicationV2 {
     if (this.#centred) this.#fit();
   }
 
-  /** The figure in the middle of the window, as large as it fits. */
+  /** The figure and its ring in the middle of the window, as large as they fit. */
   #fit() {
     this.#centred = true;
-    const [left, top, right, bottom] = this.movement.figure, { clientWidth: w, clientHeight: h } = this.stage;
+    const { figure, ring, size } = this.movement, r = ring ? edges(ring)[1] : 0;
+    const [left, top, right, bottom] = figure.map((v, i) => !ring ? v : i < 2 ? Math.max(0, Math.min(v, ring.at[i] - r)) : Math.min(size[i - 2], Math.max(v, ring.at[i - 2] + r))), { clientWidth: w, clientHeight: h } = this.stage;
     const scale = Math.min(w / (right - left), h / (bottom - top)) * 0.9;
     this.#view = { scale, x: w / 2 - (left + right) / 2 * scale, y: h / 2 - (top + bottom) / 2 * scale };
   }
@@ -440,6 +460,13 @@ export class Editor extends ApplicationV2 {
     if (event.button && !flipped) { this.#centred = false; this.#drag = { id, pan: [event.offsetX - this.#view.x, event.offsetY - this.#view.y] }; return; }
     if (this.#what === "eye") { this.#drag = { id, line: [at, at] }; return; }
     if (this.#eye) return this.#touch(id, at);
+    if (this.#ring) {
+      const { at: [x, y] } = this.#ring, outer = edges(this.#ring)[1], away = Math.hypot(at[0] - x, at[1] - y), edge = Math.abs(away - outer) < 14 / this.#view.scale;
+      if (!edge && away > outer) return;
+      movement.mark();
+      this.#drag = { id, hoop: edge ? "size" : "at", by: edge ? outer - away : [at[0] - x, at[1] - y] };
+      return;
+    }
     if (!area) {
       const { cx, chest, belt, spread = [200, 110] } = movement.breath, near = 14 / this.#view.scale;
       const away = Math.hypot(at[0] - cx, at[1] - chest);
@@ -463,6 +490,10 @@ export class Editor extends ApplicationV2 {
   /** Take a point of the eye, the whole eye, or start a line along a lock of hair over it. */
   #touch(id, at) {
     const eye = this.#eye, points = ["inner", "outer", "top", "bottom"];
+    if (this.#tool === "iris") {
+      this.#drag = { id, iris: at };
+      return;
+    }
     if (this.#tool === "strand") {
       if (eye.strands.length < STRANDS) this.#drag = { id, strand: [at] };
       else ui.notifications.warn(t("strandMany", { count: STRANDS }));
@@ -476,12 +507,12 @@ export class Editor extends ApplicationV2 {
 
   /** The drag is cut short. The eye stays where it is and has to be studied anew. */
   #drop() {
-    if (this.#drag?.moved && this.#eye) this.#eye.study = null;
+    if (this.#drag?.moved && !this.#drag.iris && this.#eye) this.#eye.study = null;
     this.#drag = null;
   }
 
   /** The line is finished: it becomes an eye or a lock. */
-  #finish({ line, strand, moved }) {
+  #finish({ line, strand, iris, moved }) {
     const { movement } = this, long = (p) => p.slice(1).reduce((sum, q, i) => sum + Math.hypot(q[0] - p[i][0], q[1] - p[i][1]), 0);
     if (line && long(line) >= 8) {
       movement.mark();
@@ -492,7 +523,7 @@ export class Editor extends ApplicationV2 {
       const step = Math.ceil(strand.length / 40); // a line needs no more points than that
       const kept = strand.filter((_, i) => i % step === 0 || i === strand.length - 1).map((p) => p.map((v) => Math.round(v * 10) / 10));
       Object.assign(this.#eye, { strands: [...this.#eye.strands, kept], study: null });
-    } else if (moved && this.#eye) this.#eye.study = null;
+    } else if (moved && !iris && this.#eye) this.#eye.study = null;
   }
 
   #move(event) {
@@ -500,6 +531,11 @@ export class Editor extends ApplicationV2 {
     if (drag && event.pointerId !== drag.id) return; // another finger
     const at = this.#pointer = this.#at(event);
     if (!drag) return;
+    if (drag.iris) {
+      if (!drag.moved) movement.mark();
+      drag.moved = true;
+      return movement.drawIris(this.#eye, drag.iris, at);
+    }
     if (drag.start && !drag.moved) { // a click changes nothing
       if (at.every((v, i) => v === drag.start[i])) return;
       drag.moved = true;
@@ -507,6 +543,7 @@ export class Editor extends ApplicationV2 {
     }
     if (drag.pan) { this.#view.x = event.offsetX - drag.pan[0]; this.#view.y = event.offsetY - drag.pan[1]; }
     else if (drag.handle) this.#breathe(drag, at);
+    else if (drag.hoop) this.#bend(drag, at);
     else if (drag.line) drag.line[1] = at;
     else if (drag.strand) drag.strand.push(at);
     else if (drag.point) movement.moveEye(this.#eye, drag.point, at, drag.was);
@@ -517,6 +554,15 @@ export class Editor extends ApplicationV2 {
       for (let i = 1; i <= steps; i++) movement.dab(this.#area, x + (at[0] - x) * i / steps, y + (at[1] - y) * i / steps, this.#brush / 2, drag.erase);
       drag.last = at;
     }
+  }
+
+  /** Move the ring or make it larger. It sticks to the middle of the picture, where Foundry has its own. */
+  #bend({ hoop, by }, at) {
+    const { ring, size } = this.movement;
+    if (hoop === "size") {
+      const [, outer] = edges({ size: 1 }), r = Math.hypot(at[0] - ring.at[0], at[1] - ring.at[1]) + by;
+      ring.size = Math.round(Math.min(Math.max(...size), Math.max(Math.max(...size) / 10, r / outer)));
+    } else ring.at = at.map((v, i) => Math.min(size[i], Math.max(0, Math.round(v - by[i])))).map((v, i) => Math.abs(v - size[i] / 2) < 8 / this.#view.scale ? size[i] / 2 : v);
   }
 
   #breathe({ handle, by }, at) {
@@ -554,7 +600,8 @@ export class Editor extends ApplicationV2 {
     art.data.breath = movement.breath;
     art.data.paint.parts = movement.areas;
     if (art.data.effects) art.data.effects.parts = movement.effects;
-    if (art.data.blink) Object.assign(art.data.blink, { parts: movement.eyes, rate: movement.often });
+    if (art.data.blink) Object.assign(art.data.blink, { parts: movement.eyes, rate: movement.often, gleam: movement.gleam });
+    art.data.ring = movement.ring;
     if (!this.#building && this.#missing()) this.#build().catch((error) => this.#refused(error));
     art.tune();
     // Points can only be set on an eye that stands still
@@ -588,6 +635,11 @@ export class Editor extends ApplicationV2 {
       if (this.#show) this.#outline(this.#eye, line, ring);
       return;
     }
+    if (this.#ring) {
+      const { at } = this.#ring, [, r] = edges(this.#ring), near = this.#pointer && Math.hypot(this.#pointer[0] - at[0], this.#pointer[1] - at[1]) < r + 14 / view.scale;
+      if (near) line(() => ring(...at, r)); // the rest of the time nothing lies over the picture
+      return;
+    }
     if (!area) {
       const { cx, chest, belt, spread = [200, 110] } = movement.breath;
       line(() => { ring(cx, chest, spread[0]); pen.moveTo(cx - spread[0] * 1.5, belt); pen.lineTo(cx + spread[0] * 1.5, belt); });
@@ -612,7 +664,8 @@ export class Editor extends ApplicationV2 {
       if (!this.#shut || this.#drag) for (const [h, top] of [[f.hu, f.su], [f.hl, f.sl]]) {
         for (let i = 0; i <= 24; i++) pen[i ? "lineTo" : "moveTo"](...f.from(i / 24, h * arch(i / 24, top)));
       }
-      if (this.#tool === "points") for (const p of [eye.inner, eye.outer, f.from(f.su, f.hu), f.from(f.sl, f.hl)]) ring(...p, r);
+      if (this.#tool === "iris") { if (eye.iris) ring(...f.from(eye.iris[0], eye.iris[1]), eye.iris[2] * f.w); }
+      else if (this.#tool === "points") for (const p of [eye.inner, eye.outer, f.from(f.su, f.hu), f.from(f.sl, f.hl)]) ring(...p, r);
       else for (const strand of strands) strand.forEach((p, i) => pen[i ? "lineTo" : "moveTo"](...p));
     });
   }

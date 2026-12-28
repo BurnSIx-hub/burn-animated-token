@@ -1,5 +1,6 @@
-import { GLSL as EFFECTS, defines } from "./effects.mjs";
+import { DICE, GLSL as EFFECTS, defines } from "./effects.mjs";
 import { GLSL as BLINK } from "./blink.mjs";
+import { GLSL as RING, defines as definesRing } from "./ring.mjs";
 
 /** Builds the shader of a live token. Only the parts the character has are compiled in. */
 export const VERTEX = `#version 300 es
@@ -151,7 +152,7 @@ vec4 cape(vec2 p) {
   float a = m.r * capeAmp, q = capeRate * turn - m.g * capeReach;
   bool rests = a < 0.02, needed = rests;
 #ifdef BLINK
-  needed = rests || blinkShut > 0.0; // the picture under the cape has the eyes open
+  needed = rests || blinkShut > 0.0 || blinkGleam.y > 0.0; // the picture under the cape has the eyes open
 #endif
   vec4 below = vec4(0.0);
   if (needed) below = drops(p);
@@ -171,6 +172,8 @@ vec4 cape(vec2 p) {
 uniform sampler2D paintMaskA, paintMaskB; // how much each of the five painted areas moves here
 uniform vec4 paintArrow[5]; // root, direction from the root to the tip
 uniform vec4 paintMove[5]; // reach, turn, 1 / length, 1 for cloth
+uniform vec4 paintWind[5]; // turns of four slow waves
+uniform float paintGust[5]; // 0 is an even breeze, 1 is a wind that comes and goes
 /** How far the paint moves this point. */
 vec2 sway(vec2 p) {
   vec2 u = (p + 0.5) / size, d = vec2(0.0);
@@ -180,9 +183,14 @@ vec2 sway(vec2 p) {
     if (weight[i] < 0.003) continue;
     vec4 arrow = paintArrow[i], move = paintMove[i];
     vec2 r = p - arrow.xy, side = vec2(-arrow.w, arrow.z);
-    float along = dot(r, arrow.zw), across = dot(r, side), w = move.y;
+    float along = dot(r, arrow.zw), across = dot(r, side), gust = paintGust[i];
+    // A gust runs from the root to the tip, and the locks do not keep step with each other
+    vec4 wind = sin(paintWind[i] - along / 260.0);
+    float force = 0.5 + 0.3 * wind.x + 0.2 * wind.y;
+    float blow = mix(1.0, 0.3 + 1.9 * force * force, gust), lean = gust * (1.5 * force * force - 0.35) * (0.7 + 0.3 * wind.w);
+    float w = move.y + gust * 0.9 / (1.0 + move.x / 20.0) * sin(across / 70.0 + 1.3 * sin(across / 131.0 + float(i)) + 0.8 * wind.z);
     float grow = weight[i] * move.x * smoothstep(0.0, 1.0, along * move.z);
-    d += grow * (move.w > 0.5
+    d += grow * lean * side + grow * blow * (move.w > 0.5
       ? side * (0.75 * sin(w - along / 130.0) + 0.3 * sin(2.0 * w - along / 70.0 + across / 60.0)) + arrow.zw * 0.3 * sin(w - along / 130.0 + 1.3)
       : side * (0.8 * sin(w - along / 95.0) + 0.28 * sin(2.0 * w - along / 46.0 + across / 40.0)) + arrow.zw * 0.22 * sin(w - along / 95.0 + 1.3));
   }
@@ -197,7 +205,7 @@ uniform sampler2D heldMap;
 uniform vec4 heldBox;
 #endif
 void main() {
-  vec2 p = vUv * size - 0.5;
+  vec2 p = vUv * size - 0.5, place = p; // the ring does not breathe
   float u = clamp((breath.w - p.y) / (breath.w - breath.z), 0.0, 1.0);
   float off = (p.x - chest.x) / spread.x, band = (p.y - chest.y) / spread.y;
   vec2 d = vec2(-breath.y * off * exp(0.5 - off * off / 2.0 - band * band), breath.x * u * u * (3.0 - 2.0 * u));
@@ -211,12 +219,16 @@ void main() {
 #ifdef EFFECTS
   color = effects(color, p, from);
 #endif
+#ifdef RING
+  color = min(color + ring(place) * (1.0 - color.a), 1.0);
+#endif
 }`;
 
-export const PARTS = ["patch", "hair", "fringe", "blink", "tail", "drop", "cape", "paint", "effects", "held"];
+export const PARTS = ["patch", "hair", "fringe", "blink", "tail", "drop", "cape", "paint", "effects", "held", "ring"];
 
 /** @param {object} data  The contents of a .live.json file */
 export const fragment = (data) => `#version 300 es
 ${PARTS.filter((part) => data[part]).map((part) => `#define ${part.toUpperCase()}`).join("\n")}
+${definesRing(data.ring)}
 ${defines(data.effects?.kinds ?? data.effects?.parts.map((part) => part.kind) ?? [])}
-${HEAD}${HAIR}${BLINK}${EFFECTS}${REST}`;
+${HEAD}${DICE}${HAIR}${BLINK}${EFFECTS}${RING}${REST}`;

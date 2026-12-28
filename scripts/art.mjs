@@ -1,12 +1,16 @@
 import { VERTEX, PARTS, fragment } from "./shader.mjs";
 import { EFFECTS, sound as soundEffect, tuneEffects } from "./effects.mjs";
-import { blank, frame, shut, sound as soundBlink, tuneBlink } from "./blink.mjs";
+import { blank, frame, gleam, shut, sound as soundBlink, tuneBlink } from "./blink.mjs";
+import { TURN, blank as blankRing, pictures, sound as soundRing, tuneRing, undressed } from "./ring.mjs";
 import { cold, frames } from "./fire.mjs";
 import { built } from "./compile.mjs";
 
 const INHALE = 0.42; // share of a breath spent breathing in
+export const GUST = 0.6; // how gusty the wind is until the user changes it, also for tokens made before there were gusts
+const WIND = [0.41, 0.67, 0.29, 0.53]; // how fast its waves turn. They never meet again, so it does not repeat itself
 const ROUND = 2000; // seconds after which the effects start over: with larger numbers they would begin to tremble
-const AGAIN = 10000; // ms before the fire is asked for again
+const AGAIN = 10000; // ms before the pictures of the module are asked for again
+const PATIENCE = 3000; // ms a token waits for the pictures of its ring before it comes to life without them
 export const PACKED = /^data:image\/(png|webp);base64,/; // a picture inside the file: nothing is asked for elsewhere
 const GROWN = 0.6, DETACH = 0.72, GONE = 0.9, START = 0.45; // life of a falling drop, shares of the loop
 
@@ -34,14 +38,14 @@ export class LiveArt {
     const number = Number.isFinite, point = (p) => Array.isArray(p) && p.length === 2 && p.every(number);
     const { size, loop, breath, paint, drop } = data ?? {}, within = (v, most) => number(v) && v >= 0 && v <= most;
     if (!point(size) || size.some((v) => v < 1 || v > 4096) || !number(loop) || loop <= 0) return false;
-    const own = (part) => ["effects", "blink"].includes(part) && typeof data[part] !== "object"; // not even a list of settings: their own checks leave it out
+    const own = (part) => ["effects", "blink", "ring"].includes(part) && typeof data[part] !== "object"; // not even a list of settings: their own checks leave it out
     if (!PARTS.every((part) => own(part) || LiveArt.#plain(data[part]))) return false;
     if (drop && !(point(drop.tip) && point(drop.size) && number(drop.fall) && Array.isArray(drop.bend) && drop.bend.length === 3 && drop.bend.every(number))) return false;
     if (!breath || !["rise", "wide", "top", "belt", "cx", "chest"].every((key) => number(breath[key]))) return false;
     if (!(breath.rate == null || number(breath.rate)) || !(breath.spread == null || point(breath.spread))) return false;
     if (!paint) return true;
     return Array.isArray(paint.parts) && paint.parts.length <= 5 && !!paint.layers
-      && paint.parts.every((part) => part && /^\w+$/.test(part.kind) && within(part.reach, 200) && within(part.speed, 100) && point(part.root) && point(part.tip));
+      && paint.parts.every((part) => part && /^\w+$/.test(part.kind) && within(part.reach, 200) && within(part.speed, 100) && (part.gust == null || within(part.gust, 1)) && point(part.root) && point(part.tip));
   }
 
   /** The same for the effects. They are checked on their own: without them the rest of the token still moves. */
@@ -50,6 +54,7 @@ export class LiveArt {
   }
 
   static soundBlink({ blink }) { return soundBlink(blink); }
+  static soundRing({ ring }) { return soundRing(ring); }
 
   /** Uniforms may only be numbers or lists of them, layers only pictures inside the file itself. */
   static #plain(part) {
@@ -75,8 +80,12 @@ export class LiveArt {
       console.warn(`burn-animated-token | ${url}: the eyes are damaged or made in a newer version, the token moves without blinking`);
       delete data.blink;
     }
+    if (!LiveArt.soundRing(data)) {
+      console.warn(`burn-animated-token | ${url}: the ring is damaged or made in a newer version, the token keeps the ring of Foundry`);
+      delete data.ring;
+    }
     // What cannot be shown is left out, and only that: a broken effect must not take the eyes with it
-    const extra = ["blink", "effects"].filter((part) => data[part]);
+    const extra = ["blink", "effects", "ring"].filter((part) => data[part]);
     let reason;
     for (const without of [[], ...extra.map((part) => [part]), ...extra.length > 1 ? [extra] : []]) {
       try {
@@ -110,8 +119,9 @@ export class LiveArt {
     const uniforms = this.uniforms = {
       image: PIXI.Texture.EMPTY, size: [width, height], turn: 0, level: 0, imageLevel: 0, inhale: 0,
       breath: [0, 0, 0, 1], chest: [0, 0], spread: [1, 1], paintArrow: new Float32Array(20), paintMove: new Float32Array(20),
+      paintWind: new Float32Array(20), paintGust: new Float32Array(5),
       fxColour: new Float32Array(EFFECTS * 4), fxMove: new Float32Array(EFFECTS * 4), fxCount: 0,
-      dropA: [0, 0, 1, 1], dropB: [0, 0, 1, 1], dropAlpha: [0, 0], ...blank()
+      dropA: [0, 0, 1, 1], dropB: [0, 0, 1, 1], dropAlpha: [0, 0], ...blank(), ...blankRing()
     };
     this.tune();
     // Everything a part lists is a uniform named after it: hair.box → hairBox
@@ -127,7 +137,9 @@ export class LiveArt {
     }
     const code = fragment(data);
     waiting.push(built(this.renderer.gl, VERTEX, code));
-    if (data.effects?.kinds?.includes("fire") || data.effects?.parts.some((part) => part.kind === "fire")) this.#kindle(); // not waited for: the rest may move already
+    if (data.effects?.kinds?.includes("fire") || data.effects?.parts.some((part) => part.kind === "fire")) this.#bring(cold, frames); // not waited for: the rest may move already
+    // A slow network must not hold the token back for long
+    if (data.ring) waiting.push(Promise.race([this.#bring(undressed, () => this.#ring()), new Promise((late) => setTimeout(late, PATIENCE))]));
     const results = await Promise.allSettled(waiting);
     const failed = results.find((r) => r.status === "rejected");
     if (failed) throw failed.reason;
@@ -143,15 +155,28 @@ export class LiveArt {
     }
   }
 
-  #again = 0;
+  /** Whether the pictures of the ring are here. Until then the usual ring stays. */
+  ringed = false;
 
-  /** Get the frames of the fire. If the network fails, everything else moves and the fire comes later. */
-  async #kindle(first = true) {
-    if (first) Object.assign(this.uniforms, cold());
-    try { Object.assign(this.uniforms, await frames()); }
+  async #ring() {
+    const { ring } = this.data;
+    if (!ring) return undressed(); // removed in the editor meanwhile
+    const found = await pictures(ring);
+    this.ringed = true;
+    return found;
+  }
+
+  #again = new Set();
+
+  /** Get the pictures that come with the module. If the network fails, everything else moves and they come later. */
+  async #bring(none, pictures, first = true) {
+    if (first) Object.assign(this.uniforms, none());
+    try { Object.assign(this.uniforms, await pictures()); }
     catch (error) {
-      if (first) console.error("burn-animated-token | The fire could not be loaded, it will be tried again:", error);
-      if (!this.#gone) this.#again = setTimeout(() => this.#kindle(false), AGAIN);
+      if (first) console.error("burn-animated-token | The pictures of the fire or the ring could not be loaded, it will be tried again:", error);
+      if (this.#gone) return;
+      const timer = setTimeout(() => { this.#again.delete(timer); this.#bring(none, pictures, false); }, AGAIN);
+      this.#again.add(timer);
     }
   }
 
@@ -176,10 +201,12 @@ export class LiveArt {
     tuneEffects(data.effects?.parts ?? [], uniforms);
     uniforms.fxCount = data.effects?.parts.length ?? 0;
     tuneBlink(data.blink?.parts ?? [], uniforms);
+    tuneRing(data.ring, uniforms);
     this.#eye = Math.max(0, ...(data.blink?.parts ?? []).map((eye) => frame(eye).w));
     uniforms.paintMove.fill(0);
-    for (const [i, { kind, reach, root, tip }] of (data.paint?.parts ?? []).entries()) {
+    for (const [i, { kind, reach, gust = GUST, root, tip }] of (data.paint?.parts ?? []).entries()) {
       const x = tip[0] - root[0], y = tip[1] - root[1], length = Math.hypot(x, y) || 1;
+      uniforms.paintGust[i] = gust ?? GUST;
       uniforms.paintArrow.set([...root, x / length, y / length], i * 4);
       uniforms.paintMove.set([reach, 0, 1 / length, kind === "cloth" ? 1 : 0], i * 4);
     }
@@ -191,10 +218,10 @@ export class LiveArt {
    * @param {PIXI.Texture} image   The still picture of the token
    * @param {number} seconds
    * @param {{x: number, y: number, scale: number}} [view]  Where the picture is on the screen
-   * @param {{seen?: number, shut?: number|null, calm?: boolean}} [how]  `seen` is the longest side of the token in screen pixels,
-   *   `shut` closes the eyes this far instead of blinking, `calm` holds everything else still
+   * @param {{seen?: number, shut?: number|null, calm?: boolean, flash?: number[]|null}} [how]  `seen` is the longest side of the token in screen pixels,
+   *   `shut` closes the eyes this far instead of blinking, `calm` holds everything else still, `flash` is the colour and strength of a flash of the ring
    */
-  draw(target, image, seconds, view, { seen, shut: closed = null, calm = false } = {}) {
+  draw(target, image, seconds, view, { seen, shut: closed = null, calm = false, flash = null } = {}) {
     const { uniforms, data, renderer } = this, t = (seconds / data.loop) % 1;
     const wide = target ? target.baseTexture.realWidth : data.size[0] * view.scale * renderer.resolution;
     uniforms.image = image;
@@ -204,6 +231,7 @@ export class LiveArt {
     uniforms.imageLevel = Math.max(0, Math.log2(image.baseTexture.realWidth / wide));
     for (const [i, { speed }] of (data.paint?.parts ?? []).entries()) {
       uniforms.paintMove[i * 4 + 1] = (2 * Math.PI * seconds * speed / 4 + 1.7 * i) % (2 * Math.PI);
+      for (let n = 0; n < 4; n++) uniforms.paintWind[i * 4 + n] = (seconds * speed * WIND[n] + 1.7 * i + 2.3 * n) % (2 * Math.PI);
     }
     for (const [i, { speed, reach }] of (data.effects?.parts ?? []).entries()) {
       const run = seconds * speed, turn = run % ROUND;
@@ -211,9 +239,14 @@ export class LiveArt {
       uniforms.fxMove[i * 4] = run < ROUND / 2 ? reach : reach * Math.min(1, Math.min(turn, ROUND - turn) / speed);
       uniforms.fxMove[i * 4 + 1] = turn + 13 * i;
     }
+    if (data.ring) {
+      uniforms.ringPlace[3] = seconds * data.ring.speed / TURN % 1;
+      uniforms.ringFlash = flash ?? [0, 0, 0, 0];
+    }
     if (data.drop) this.#drip(t);
     if (data.blink) {
       uniforms.blinkSeen = (seen ?? wide / data.size[0] * Math.max(...data.size)) / Math.max(...data.size);
+      uniforms.blinkGleam = gleam(seconds, data.blink);
       uniforms.blinkShut = closed ?? shut(seconds, data.blink, uniforms.blinkSeen * this.#eye);
     }
     const moving = calm ? this.#hold() : null;
@@ -263,7 +296,7 @@ export class LiveArt {
 
   destroy() {
     this.#gone = true;
-    clearTimeout(this.#again);
+    for (const timer of this.#again) clearTimeout(timer);
     this.quad?.destroy();
     this.geometry?.destroy();
     this.quad = this.geometry = null;

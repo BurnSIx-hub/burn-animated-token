@@ -1,6 +1,7 @@
 import { LiveArt } from "./art.mjs";
 import { EFFECTS, isEffect } from "./effects.mjs";
 import { EYES } from "./blink.mjs";
+import { isRing } from "./ring.mjs";
 import { AREAS, SIDE } from "./movement.mjs";
 
 export const LIVE = /\.live\.webp(?=$|\?)/i;
@@ -62,12 +63,13 @@ async function readMovement(path) {
   let data;
   try { data = JSON.parse(text); } catch { /* checked below */ }
   const many = data?.effects?.parts?.length > EFFECTS || data?.paint?.parts?.length > AREAS || data?.blink?.parts?.length > EYES;
-  if (data?.format > LiveArt.FORMAT || many) throw new Error(game.i18n.localize("BLT.Editor.newer"));
+  if (data?.format > LiveArt.FORMAT || many || (typeof data?.ring?.kind === "string" && !isRing(data.ring))) throw new Error(game.i18n.localize("BLT.Editor.newer"));
   if (data?.format === LiveArt.FORMAT && LiveArt.sound(data)) {
     // The scene leaves out a kind it does not know, but here the paint would be lost
-    const damaged = !LiveArt.soundEffects(data) || !LiveArt.soundBlink(data);
+    const damaged = !LiveArt.soundEffects(data) || !LiveArt.soundBlink(data) || !LiveArt.soundRing(data);
     if (!LiveArt.soundEffects(data)) delete data.effects;
     if (!LiveArt.soundBlink(data)) delete data.blink;
+    if (!LiveArt.soundRing(data)) delete data.ring;
     const known = (data.paint?.parts ?? []).every(({ kind }) => ["hair", "cloth"].includes(kind)) && (data.effects?.parts ?? []).every(isEffect);
     if (!known) throw new Error(game.i18n.localize("BLT.Editor.newer"));
     return { data, damaged };

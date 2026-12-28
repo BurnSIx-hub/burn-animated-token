@@ -6,17 +6,27 @@ const MIN_SIDE = 128;
 const SHRINK_AFTER = 2000; // ms a smaller copy must be enough before the picture is made smaller
 const REST_AFTER = 10000; // ms out of sight before a moving picture is freed
 const FORGET_AFTER = 60000; // ms without tokens before the layers of a character are freed
+const STEP = 1000 / 30; // ms between two pictures of a token: it moves slowly, more of them would look the same
+const LIGHT_STRETCH = 1.4; // how much the picture may be stretched in the light mode
 
 const no = () => false;
+const split = (n) => [(n & 255) / 255, (n >> 8 & 255) / 255, (n >> 16 & 255) / 255]; // Foundry keeps the colours of a ring as BBGGRR
 
 /** Swaps the still picture of every token named *.live.webp for a moving one right before the frame is drawn. */
 export class Stage {
-  /** @type {Map<string, {art: LiveArt|null, seats: Map<string, number>, next: number, slots: object[], used: number, broken: boolean}>} */
+  /** @type {Map<string, {art: LiveArt|null, seats: Map<string, number>, next: number, slots: Map<string, object>, used: number, broken: boolean}>} */
   #cast = new Map();
   #stills = new WeakMap(); // mesh → its own still texture
   #ours = new WeakSet(); // base textures made here
+  #bare = new WeakMap(); // Foundry's ring → its pictures, taken away while a living ring is shown
+  #calm = new WeakMap(); // Foundry's ring → its colour when it does not flash
   #trash = [];
   #running = false;
+  #turn = new Set(); // the copies to draw in this frame
+  #last = 0;
+  #pace = 1000 / 60; // ms a frame takes on average
+  /** For weak computers: tokens are drawn a little smaller, and in a slow scene less often. */
+  light = false;
 
   start() {
     for (const [src, cast] of [...this.#cast]) if (cast.broken) this.#forget(src); // the file may have been mended
@@ -37,7 +47,7 @@ export class Stage {
   /** What is moving now: for a quick look from the console and for tests. */
   stats() {
     return [...this.#cast].map(([src, c]) => ({ src, ready: !!c.art, tokens: c.seats.size,
-      copies: c.slots.filter(Boolean).map((s) => ({ side: s.texture.baseTexture.realWidth, frames: s.frames })) }));
+      copies: [...c.slots.values()].map((s) => ({ side: s.texture.baseTexture.realWidth, frames: s.frames })) }));
   }
 
   *#tokens() {
@@ -74,34 +84,45 @@ export class Stage {
       if (!cast.art) { this.#rest(mesh); continue; } // it may still show a look whose copy is about to go
       const id = token.document.id ?? token.id;
       if (!cast.seats.has(id)) cast.seats.set(id, cast.next++);
-      const seat = cast.seats.get(id) % OFFSETS.length;
+      const seat = cast.seats.get(id) % OFFSETS.length, flash = cast.art.data.ring ? this.#flash(token) : null;
+      const key = flash ? `${seat} ${id}` : `${seat}`; // others with the same picture must not flash along
       let group = groups.get(cast);
-      if (!group) groups.set(cast, group = { ids: new Set(), slots: [] });
+      if (!group) groups.set(cast, group = { ids: new Set(), slots: new Map() });
       group.ids.add(id);
-      const slot = group.slots[seat] ??= { meshes: [], still, side: 0 };
+      let slot = group.slots.get(key);
+      if (!slot) group.slots.set(key, slot = { meshes: [], still, side: 0, late: OFFSETS[seat], flash });
       slot.meshes.push(mesh);
       slot.side = Math.max(slot.side, this.#sideOnScreen(mesh, screen));
     }
+    this.#turn = this.#whoseTurn(now);
+    this.#last = now;
     for (const [src, cast] of this.#cast) {
       const group = groups.get(cast);
       if (!group) {
         cast.seats.clear();
-        for (const slot of cast.slots.splice(0)) if (slot) this.#drop(slot);
+        this.#clear(cast);
         if (now - cast.used > FORGET_AFTER) this.#forget(src); // the layers wait a little: the scene may be redrawing
         continue;
       }
       for (const id of cast.seats.keys()) if (!group.ids.has(id)) cast.seats.delete(id);
       try {
-        for (let i = 0; i < OFFSETS.length; i++) {
-          if (group.slots[i]) this.#play(cast, i, group.slots[i], now);
-          else if (cast.slots[i]) { this.#drop(cast.slots[i]); cast.slots[i] = null; }
-        }
+        for (const [key, slot] of group.slots) this.#play(cast, key, slot, now);
+        for (const [key, slot] of cast.slots) if (!group.slots.has(key)) { this.#drop(slot); cast.slots.delete(key); }
       } catch (error) { // one character must not stop the others
         console.error(`burn-animated-token | ${src} stays still until the scene is drawn again:`, error);
         this.#silence(cast);
         cast.broken = true;
       }
     }
+  }
+
+  /** Copies take turns, so that every frame has its even share of them: first those who waited longest. In the light mode it is never more than half. */
+  #whoseTurn(now) {
+    const seen = [...this.#cast.values()].flatMap((cast) => [...cast.slots.values()]).filter((slot) => slot.seen === this.#last);
+    const due = seen.filter((slot) => now >= slot.due - 2); // the ticker is never quite even
+    this.#pace += 0.1 * (Math.min(now - this.#last, 100) - this.#pace); // one late frame must not become a heavy one too
+    const share = Math.min(this.#pace / STEP, this.light ? 0.5 : 1);
+    return new Set(due.sort((a, b) => a.due - b.due).slice(0, Math.ceil(seen.length * share - 0.05)));
   }
 
   /** Longest side of the token in screen pixels, 0 when nobody can see it. */
@@ -113,11 +134,12 @@ export class Stage {
     return Math.max(Math.hypot(a, s) * width, Math.hypot(c, d) * height) * canvas.app.renderer.resolution;
   }
 
-  #play(cast, i, { meshes, still, side }, now) {
-    let slot = cast.slots[i];
+  #play(cast, key, { meshes, still, side, late, flash }, now) {
+    let slot = cast.slots.get(key);
     if (!side && slot && now - slot.seen > REST_AFTER) {
       this.#drop(slot);
-      slot = cast.slots[i] = null;
+      cast.slots.delete(key);
+      slot = null;
     }
     if (!side && !slot) { // nobody sees it: the still picture will do
       for (const mesh of meshes) this.#rest(mesh);
@@ -126,21 +148,28 @@ export class Stage {
     if (side) {
       const full = cast.art.data.size[0];
       let need = MIN_SIDE;
-      while (need < side && need < full) need *= 2;
+      while (need * (this.light ? LIGHT_STRETCH : 1) < side && need < full) need *= 2;
       need = Math.min(need, full);
       const has = slot?.texture.baseTexture.realWidth ?? 0;
       if (need >= has) { if (slot) slot.enough = now; }
       if (need > has || now - slot.enough > SHRINK_AFTER) {
         if (slot) this.#drop(slot);
-        slot = cast.slots[i] = { texture: this.#canvasFor(still, need), enough: now, seen: now, frames: slot?.frames ?? 0 };
+        slot = { texture: this.#canvasFor(still, need), enough: now, seen: now, due: 0, frames: slot?.frames ?? 0 };
+        cast.slots.set(key, slot);
       }
-      cast.art.draw(slot.texture, still, now / 1000 + OFFSETS[i] * cast.art.data.loop, undefined, { seen: side });
-      slot.frames++;
+      if (!slot.due || this.#turn.has(slot)) {
+        slot.due = now > slot.due + STEP ? now + STEP : slot.due + STEP;
+        cast.art.draw(slot.texture, still, now / 1000 + late * cast.art.data.loop, undefined, { seen: side, flash });
+        slot.frames++;
+      }
       slot.seen = now;
     }
     // PIXI frees textures it has not seen in use for a while, and a freed copy would stay blank for good
     slot.texture.baseTexture.touched = canvas.app.renderer.textureGC.count;
-    for (const mesh of meshes) if (mesh.texture !== slot.texture) mesh.texture = slot.texture;
+    for (const mesh of meshes) {
+      if (mesh.texture !== slot.texture) mesh.texture = slot.texture;
+      if (cast.art.ringed) this.#undress(mesh);
+    }
   }
 
   /** For Foundry the moving picture is as large as the still one, only its resolution differs. */
@@ -162,12 +191,44 @@ export class Stage {
 
   #rest(mesh) {
     if (!mesh || mesh.destroyed || !this.#ours.has(mesh.texture?.baseTexture)) return;
+    this.#dress(mesh);
     const still = this.#stills.get(mesh);
     mesh.texture = still && !still.baseTexture?.destroyed ? still : PIXI.Texture.EMPTY;
   }
 
+  /** The ring of Foundry gives way to the living one. Foundry puts its pictures back whenever it measures the token. */
+  #undress({ object }) {
+    const ring = object?.ring, none = CONFIG.Token.ring.shaderClass.nullUvs;
+    if (!ring || (ring.ringUVs === none && ring.bkgUVs === none)) return;
+    this.#bare.set(ring, { ringUVs: ring.ringUVs, bkgUVs: ring.bkgUVs, maskUVs: ring.maskUVs });
+    Object.assign(ring, { ringUVs: none, bkgUVs: none, maskUVs: none });
+  }
+
+  /**
+   * Foundry and game systems flash the ring at damage, healing or targeting by changing its colour for a moment.
+   * @returns {number[]|null}  The colour and how strong it is now
+   */
+  #flash(token) {
+    const { ring } = token;
+    if (!ring) return null;
+    const now = Number(ring.ringColorLittleEndian); // after a flash Foundry leaves a Color here instead of a number
+    if (now === this.#calm.get(ring)) return null;
+    const own = foundry.utils.Color.from({ ...token.document.ring.colors, ...token.getRingColors() }.ring); // as TokenRing#flashColor finds it
+    const calm = own.valid ? own.littleEndian : ring.defaultRingColorLittleEndian ?? 0xFFFFFF;
+    this.#calm.set(ring, calm);
+    if (now === calm || (calm === 0xFFFFFF && now === ring.defaultRingColorLittleEndian)) return null; // for Foundry white means the colour of the ring's own picture
+    const colour = split(now), from = split(calm);
+    return [...colour, Math.min(1, 1.5 * Math.max(...colour.map((v, i) => Math.abs(v - from[i]))))];
+  }
+
+  #dress({ object }) {
+    const ring = object?.ring, own = ring && this.#bare.get(ring);
+    if (own && ring.ringUVs === CONFIG.Token.ring.shaderClass.nullUvs) Object.assign(ring, own);
+    if (own) this.#bare.delete(ring);
+  }
+
   #invite(src) {
-    const cast = { art: null, seats: new Map(), next: 0, slots: [], used: 0, broken: false };
+    const cast = { art: null, seats: new Map(), next: 0, slots: new Map(), used: 0, broken: false };
     this.#cast.set(src, cast);
     LiveArt.load(src.replace(NAME, ".live.json")).then((art) => {
       if (this.#cast.get(src) === cast) cast.art = art;
@@ -186,11 +247,16 @@ export class Stage {
 
   /** Free everything made for a character, its tokens show the still picture again. */
   #silence(cast) {
-    const copies = new Set(cast.slots.map((slot) => slot?.texture));
+    const copies = new Set([...cast.slots.values()].map((slot) => slot.texture));
     for (const { mesh } of this.#tokens()) if (mesh && copies.has(mesh.texture)) this.#rest(mesh);
-    for (const slot of cast.slots.splice(0)) if (slot) this.#drop(slot);
+    this.#clear(cast);
     cast.art?.destroy();
     cast.art = null;
+  }
+
+  #clear({ slots }) {
+    for (const slot of slots.values()) this.#drop(slot);
+    slots.clear();
   }
 
   /** Meshes may hold the old copy until the end of this update, so it is destroyed in the next one. */

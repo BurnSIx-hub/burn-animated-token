@@ -147,7 +147,55 @@ export function study(pixels, eye) {
   const strand = new Float32Array(N), { fur, ...masks } = lashes();
   for (const line of eye.strands) lock(sheet, line).forEach((v, i) => { strand[i] = Math.max(strand[i], v); });
   // Smooth skin needs almost no strokes on the lid, and a scar or a tear under the eye must not be repeated there
-  return { ...masks, colours, folds, strand, fur, grain: 0.25 + 0.75 * ramp(0.03, 0.065, fur) };
+  return { ...masks, colours, folds, ...ball(), strand, fur, grain: 0.25 + 0.75 * ramp(0.03, 0.065, fur) };
+
+  /**
+   * The coloured part of the eye. Its circle is looked for by its left and right edges, where it meets the white:
+   * from above and below it is often covered by the lids.
+   * @returns {{iris: number[]|null, white: number}}  Middle and radius in widths of the eye, nothing if there is no clear answer.
+   *   `white` is how light the white of the eye is
+   */
+  function ball() {
+    const seen = [], { hu, hl } = sheet.f, high = hl - hu;
+    for (let i = 0; i < N; i++) {
+      const s = sheet.s(i), h = sheet.h(i);
+      if (s < 0.04 || s > 0.96 || h < upper.call(sheet, s) + 0.02 || h > lower.call(sheet, s) - 0.02) continue;
+      const c = colour.map((one) => one[i]), pure = Math.max(c[0], c[1], c[2]) - Math.min(c[0], c[1], c[2]);
+      seen.push([s, h, light[i] - 0.6 * pure, light[i] - 0.3 * pure]);
+    }
+    const white = Math.max(0.05, middle(seen.map((p) => p[3]), 0.85)), list = seen.map((p) => p[2]), dark = middle(list, 0.08), wide = middle(list, 0.92) - dark;
+    if (seen.length < 60 || wide < 0.2) return { iris: null, white };
+    for (const p of seen) p[2] = clamp((p[2] - dark) / wide);
+    const gain = (s, h, r) => {
+      const sum = [0, 0, 0, 0], count = [0, 0, 0, 0]; // inside and outside of the edge, on the left and on the right
+      let core = 0, all = 0;
+      for (const [x, y, v] of seen) {
+        const d = Math.hypot(x - s, y - h) / r;
+        if (d < 0.96) { core += v; all++; }
+        if (d < 0.72 || d > 1.32 || (d > 0.96 && d < 1.04) || Math.abs(x - s) < 0.55 * d * r) continue;
+        const at = (d > 1 ? 1 : 0) + (x < s ? 0 : 2);
+        sum[at] += v;
+        count[at]++;
+      }
+      const steps = [0, 2].filter((k) => count[k] > 5 && count[k + 1] > 5).map((k) => sum[k + 1] / count[k + 1] - sum[k] / count[k]);
+      if (!steps.length || !all) return -1;
+      const least = Math.min(...steps), even = steps.reduce((x, y) => x + y) / steps.length;
+      return Math.min(even, least + 0.25) - (steps.length < 2 ? 0.12 : 0) + 0.25 * (0.6 - core / all) - 0.6 * Math.abs(h - (hu + hl) / 2) / high;
+    };
+    let best = null, most = 0.15;
+    const least = Math.max(0.14, 0.36 * high), largest = Math.min(0.32, 1.05 * high);
+    const look = (s, h, r) => {
+      if (s < 0.2 || s > 0.8 || r < least - 0.001 || r > largest + 0.001) return;
+      const now = gain(s, h, r);
+      if (now > most) { most = now; best = [s, h, r]; }
+    };
+    for (let r = least; r <= largest + 0.001; r += 0.03) for (let s = 0.22; s < 0.79; s += 0.04) for (let k = -2; k <= 2; k++) look(s, (hu + hl) / 2 + k * high * 0.1, r);
+    if (best) for (const step of [0.02, 0.01]) {
+      const [s, h, r] = best;
+      for (let n = 0; n < 27; n++) look(s + (n % 3 - 1) * step, h + (Math.floor(n / 3) % 3 - 1) * step, r + (Math.floor(n / 9) - 1) * step * 0.75);
+    }
+    return { iris: most > 0.36 ? best : null, white };
+  }
 
   /** The height of the lid changes only the colours of its fold. */
   function folds(lid) {

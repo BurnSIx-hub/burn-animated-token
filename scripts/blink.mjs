@@ -4,7 +4,7 @@ export const EYES = 4; // as many as the shader takes
 export const STRANDS = 6; // locks of hair over an eye, each takes a while to study
 export const SHEET = 160, ZOOM = 80; // side of the sheet of an eye in pixels, and pixels in the width of an eye
 export const LEFT = -0.5, ABOVE = 0.55; // the sheet starts this far from the inner corner and above the upper lid, in widths of the eye
-const VECTORS = 8; // vec4 for each eye
+const VECTORS = 9; // vec4 for each eye
 const PERIOD = 4.4; // seconds, there is a blink in each
 const CLOSE = 0.09, HOLD = 0.035, OPEN = 0.2, TWICE = 0.38; // seconds
 const COLOURS = ["fold", "foldOut", "cheek", "cheekOut", "lash"];
@@ -27,20 +27,21 @@ export function sound(blink) {
   const number = Number.isFinite, list = (v, n, good = number) => Array.isArray(v) && v.length === n && v.every(good);
   const within = (most) => (v) => number(v) && v >= 0 && v <= most;
   return Array.isArray(blink.parts) && blink.parts.length > 0 && blink.parts.length <= EYES && !!blink.layers?.Map
-    && within(3)(blink.rate) && blink.rate > 0
+    && within(3)(blink.rate) && blink.rate > 0 && (blink.gleam == null || within(1)(blink.gleam))
     && blink.parts.every((eye) => eye && ["inner", "outer", "top", "bottom"].every((key) => list(eye[key], 2)) && within(1)(eye.lid) && within(1)(eye.grain)
+      && (eye.iris == null || list(eye.iris, 4, (v) => number(v) && Math.abs(v) < 4))
       && COLOURS.every((key) => list(eye[key], 3, within(1))) && Array.isArray(eye.strands) && eye.strands.length <= STRANDS
       && eye.strands.every((line) => Array.isArray(line) && line.length <= 64 && line.every((p) => list(p, 2))));
 }
 
-export const blank = () => ({ blinkEye: new Float32Array(EYES * VECTORS * 4), blinkCount: 0, blinkShut: 0, blinkSeen: 1 });
+export const blank = () => ({ blinkEye: new Float32Array(EYES * VECTORS * 4), blinkCount: 0, blinkShut: 0, blinkSeen: 1, blinkGleam: [0, 0] });
 
 export function tuneBlink(parts, uniforms) {
   uniforms.blinkCount = parts.length;
   for (const [i, eye] of parts.entries()) {
     const { w, x, flip, su, hu, sl, hl } = frame(eye);
     uniforms.blinkEye.set([...eye.inner, ...x, w, flip, su, sl, hu, hl, eye.lid, hu - ABOVE,
-      ...COLOURS.flatMap((key, n) => [...eye[key], n ? 0 : eye.grain])], i * VECTORS * 4);
+      ...COLOURS.flatMap((key, n) => [...eye[key], n ? 0 : eye.grain]), ...(eye.iris ?? [0, 0, 0, 1])], i * VECTORS * 4);
   }
 }
 
@@ -65,6 +66,12 @@ export function shut(seconds, { parts, rate }, seen) {
   return Math.max(once(t), chance(turn, y, x) < 0.15 ? once(t - TWICE) : 0);
 }
 
+/** Where on the iris the light lies now, as an angle, and how strong it is. It wanders and never quite repeats itself. */
+export function gleam(seconds, { gleam: force = 0 }) {
+  const wave = (speed, shift) => Math.sin((seconds * speed + shift) % (2 * Math.PI));
+  return [Math.PI / 2 + 1.1 * wave(0.43, 0) + 0.7 * wave(0.27, 1.9), force * (0.8 + 0.2 * wave(0.61, 0.7))];
+}
+
 /**
  * The sheet of an eye holds two pictures side by side: the skin without upper lashes,
  * and three masks: what to cover with that skin, the lashes, hair hanging over the eye.
@@ -74,6 +81,7 @@ export const GLSL = `
 uniform sampler2D blinkMap;
 uniform vec4 blinkEye[${EYES * VECTORS}];
 uniform float blinkShut, blinkSeen;
+uniform vec2 blinkGleam; // angle of the light in the eyes, its strength
 uniform int blinkCount;
 float ramp(float a, float b, float x) { float t = clamp((x - a) / (b - a), 0.0, 1.0); return t * t * (3.0 - 2.0 * t); }
 float arch(float s, float top) { float k = s < top ? (top - s) / top : (s - top) / (1.0 - top); return 1.0 - k * k; }
@@ -93,9 +101,9 @@ vec4 soft(vec2 p, float lod) {
 }
 vec3 lidded = vec3(0.0); // what the lids have changed in the pixel
 vec4 blink(vec2 p) {
-  vec4 c = fringe(p), open = c;
+  vec4 c = fringe(p), bare = c, open = c;
   lidded = vec3(0.0);
-  if (blinkShut <= 0.0) return c;
+  if (blinkShut <= 0.0 && blinkGleam.y <= 0.0) return c;
   for (int i = 0; i < ${EYES}; i++) {
     if (i >= blinkCount) break;
     vec4 a = blinkEye[i * ${VECTORS}], b = blinkEye[i * ${VECTORS} + 1], e = blinkEye[i * ${VECTORS} + 2];
@@ -103,6 +111,25 @@ vec4 blink(vec2 p) {
     vec2 down = vec2(-a.w, a.z) * b.y, r = p + 0.5 - a.xy;
     float s = dot(r, a.zw) / w, h = dot(r, down) / w;
     if (s < ${LEFT} || s > ${LEFT + SHEET / ZOOM} || h < e.w || h > e.w + max(${(SHEET / ZOOM).toFixed(1)}, e.y - e.x + 1.0)) continue;
+    vec4 iris = blinkEye[i * ${VECTORS} + 8];
+    if (blinkGleam.y > 0.0 && iris.z > 0.0) {
+      vec2 k = (r - (iris.x * a.zw + iris.y * down) * w) / (iris.z * w);
+      float d = length(k), t = clamp(s, 0.0001, 0.9999), haze = 0.5 * exp2(level) / w;
+      float within_ = ramp(-0.01 - haze, 0.03 + haze, h - e.x * arch(t, b.z)) * ramp(-0.01 - haze, 0.03 + haze, e.y * arch(t, b.w) - h) * step(0.0, s) * step(s, 1.0);
+      if (d < 1.1 && within_ > 0.0) {
+        // The light makes the colour of the iris itself brighter, so the pupil and the lashes stay dark
+        float lit = exp(2.4 * (dot(k / max(d, 0.001), vec2(cos(blinkGleam.x), sin(blinkGleam.x))) - 1.0)) * ramp(0.2, 0.55, d) * ramp(1.08, 0.82, d);
+        float hoop = (d - 0.52) / 0.15, more = blinkGleam.y * within_ * (1.0 - loose) * (1.9 * lit + 0.45 * exp(-hoop * hoop));
+        float value = bright(c.rgb) - 0.3 * (max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b)));
+        more *= ramp(iris.w * 1.05, iris.w * 0.7, value); // the white of the eye does not shine
+        if (more > 0.002) {
+          more *= 1.0 - sheet(i, 1.0, vec2(s - ${LEFT}, h - e.w), clamp(level + log2(${ZOOM}.0 / w), 0.0, 3.0)).b;
+          vec3 tone = c.rgb / max(max(c.r, max(c.g, c.b)), 0.02);
+          c.rgb = min(c.rgb * (1.0 + more) + tone * tone * 0.1 * more * c.a, vec3(c.a));
+          open.rgb = c.rgb;
+        }
+      }
+    }
     float close = blinkShut * ramp(2.2, 3.0, seen); // an eye of two pixels does not blink
     if (close <= 0.0) continue;
     float big = 1.0 - ramp(4.0, 10.0, seen), pixel = 1.0 / seen, edge = 0.6 * exp2(level) / w;
@@ -143,7 +170,7 @@ vec4 blink(vec2 p) {
     if (up < 0.05 && upper + up > e.w + 0.05) now = mix(now, lash * c.a, 0.95 * begun * sheet(i, 1.0, vec2(at.x, upper + up - e.w), blur).g);
     c.rgb = mix(now, open.rgb, max(mask.b, loose));
   }
-  lidded = c.rgb - open.rgb;
+  lidded = c.rgb - bare.rgb;
   return c;
 }
 #else

@@ -67,6 +67,19 @@ export const sound = (part) => !!part && /^\w+$/.test(part.kind) && within(part.
 /** Only the kinds in use are compiled in. */
 export const defines = (kinds) => ORDER.filter((kind) => kinds.includes(kind)).map((kind) => `#define FX_${kind.toUpperCase()} ${ORDER.indexOf(kind) + 1}`).join("\n");
 
+/** Three random numbers for a cell. The ring needs them as well. */
+export const DICE = `
+#if defined(EFFECTS) || defined(RING)
+vec3 dice(vec2 cell, float salt) {
+  uvec3 v = uvec3(ivec3(ivec2(floor(cell)), int(salt))) * 1664525u + 1013904223u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  v ^= v >> 16u;
+  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
+  return vec3(v) / 4294967295.0;
+}
+#endif
+`;
+
 /** Every kind gives a premultiplied colour. With less opacity than colour it adds light, with more it covers. */
 export const GLSL = `
 #ifdef EFFECTS
@@ -75,13 +88,6 @@ uniform vec4 fxColour[6]; // colour, 1 if behind the token
 uniform vec4 fxMove[6]; // strength, seconds, size, kind
 uniform float fxCount; // how many effects there are
 
-vec3 dice(vec2 cell, float salt) {
-  uvec3 v = uvec3(ivec3(ivec2(floor(cell)), int(salt))) * 1664525u + 1013904223u;
-  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
-  v ^= v >> 16u;
-  v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y;
-  return vec3(v) / 4294967295.0;
-}
 float grain(vec2 p) {
   vec2 i = floor(p), f = fract(p);
   f = f * f * (3.0 - 2.0 * f);

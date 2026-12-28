@@ -1,7 +1,8 @@
 import { Baker, blur, guessArrow } from "./bake.mjs";
 import { EFFECTS, KINDS, isEffect, spread } from "./effects.mjs";
-import { PACKED } from "./art.mjs";
+import { GUST, PACKED } from "./art.mjs";
 import { EYES, SHEET, frame } from "./blink.mjs";
+import { newRing } from "./ring.mjs";
 import { Pixels, guess, pack, study } from "./eyes.mjs";
 
 export const AREAS = 5; // as many as the shader takes
@@ -9,7 +10,7 @@ export const SIDE = 2048; // longest side of any picture in the units of a .live
 const CELL = 4; // units per mask pixel
 const UNDO = 20;
 
-const START = { hair: { reach: 16, speed: 1 }, cloth: { reach: 12, speed: 1 } };
+const START = { hair: { reach: 16, speed: 1, gust: GUST }, cloth: { reach: 12, speed: 1, gust: GUST } };
 
 /** Canvas of a given size with a context for reading pixels. */
 function sheet(width, height) {
@@ -56,8 +57,10 @@ export class Movement {
     this.breath = { ...(saved?.breath ?? this.#guessBreath()) };
     this.areas = [];
     this.effects = [];
-    this.eyes = (saved?.blink?.parts ?? []).map((eye) => ({ ...structuredClone(eye), study: null }));
+    this.eyes = (saved?.blink?.parts ?? []).map((eye) => ({ ...structuredClone(eye), study: null, mine: eye.own && eye.iris ? eye.iris.slice(0, 3) : null }));
     this.often = saved?.blink?.rate ?? 1;
+    this.gleam = saved?.blink ? saved.blink.gleam ?? 0 : 0.5; // eyes finished earlier stay as they were
+    this.ring = saved?.ring ? structuredClone(saved.ring) : null;
     this.guard = this.#blank();
     this.pixels = [0, 1, 2, 3].map(() => new Uint8Array(this.width * this.height * 4).fill(255));
     this.textures = this.pixels.map((pixels) => PIXI.BaseTexture.fromBuffer(pixels, this.width, this.height,
@@ -126,8 +129,8 @@ export class Movement {
   /** Remember how everything was, right before a change. */
   mark() {
     const copy = ({ raw, ...rest }) => ({ ...rest, raw: raw.slice(), dirty: true });
-    this.#past.push({ areas: this.areas.map(copy), effects: this.effects.map(copy), guard: copy(this.guard), breath: structuredClone(this.breath),
-      eyes: this.eyes.map(({ study, ...eye }) => ({ ...structuredClone(eye), study })), often: this.often });
+    this.#past.push({ areas: this.areas.map(copy), effects: this.effects.map(copy), guard: copy(this.guard), breath: structuredClone(this.breath), ring: structuredClone(this.ring),
+      eyes: this.eyes.map(({ study, ...eye }) => ({ ...structuredClone(eye), study })), often: this.often, gleam: this.gleam });
     if (this.#past.length > UNDO) this.#past.shift();
     this.changed = true;
   }
@@ -152,6 +155,9 @@ export class Movement {
     return area;
   }
 
+  /** @param {number} scale  How many times the picture is larger than the frame of the token */
+  addRing(scale) { return this.ring ??= newRing(this.size, scale); }
+
   get #whole() {
     if (this.#pixels) return this.#pixels;
     const { width, height } = this.picture, context = sheet(width, height);
@@ -162,7 +168,7 @@ export class Movement {
   /** A new eye from a line between its corners, drawn from the nose to the temple. */
   addEye(inner, outer) {
     if (this.eyes.length >= EYES) return null;
-    const eye = { lid: 0.14, strands: [], study: null };
+    const eye = { lid: 0.14, strands: [], study: null, mine: null };
     const wide = (one) => Math.hypot(one.inner[0] - one.outer[0], one.inner[1] - one.outer[1]);
     const lids = (one, size) => Object.fromEntries(Object.entries(guess(this.#whole, one.inner, one.outer, size)).map(([key, p]) => [key, dot(p)]));
     const other = this.eyes.length === 1 ? this.eyes[0] : null;
@@ -183,6 +189,12 @@ export class Movement {
   }
 
   liftLid(eye, lid) { Object.assign(eye, { lid }, eye.study?.folds(lid)); }
+
+  /** The user has drawn the iris: from its middle to its edge. */
+  drawIris(eye, middle, edge) {
+    const { to, w } = frame(eye), [along, up] = to(middle);
+    eye.mine = [Math.min(1, Math.max(0, along)), Math.min(1, Math.max(-1, up)), Math.min(2, Math.max(3, Math.hypot(edge[0] - middle[0], edge[1] - middle[1])) / w)];
+  }
 
   /**
    * Move a point of an eye. The lids follow its corners.
@@ -273,6 +285,11 @@ export class Movement {
       eye.study = study(this.#whole, eye);
       Object.assign(eye, eye.study.colours, { grain: eye.study.grain });
     }
+    const found = this.eyes.every(({ mine, study }) => mine || study.iris); // one shining eye of two looks like a fault
+    for (const eye of this.eyes) {
+      const circle = eye.mine ?? (found ? eye.study.iris : null);
+      eye.iris = circle && [...circle, eye.study.white].map((v) => Math.round(v * 1000) / 1000);
+    }
     const now = this.eyes.map((eye) => eye.study);
     if (now.length === this.#shown.length && now.every((one, i) => one === this.#shown[i])) return false;
     pack(now, EYES, this.sheets);
@@ -292,16 +309,17 @@ export class Movement {
   toJSON() {
     for (const area of [...this.areas, ...this.effects].filter((a) => this.empty(a))) this.remove(area);
     this.bake();
-    const { paint, effects, blink, ...rest } = this.saved ?? { format: 1, size: this.size, loop: 4 };
+    const { paint, effects, blink, ring, ...rest } = this.saved ?? { format: 1, size: this.size, loop: 4 };
     const data = { ...rest, breath: this.breath };
     // Paint that could not be read still works until there is a new one
-    if (this.areas.length) data.paint = this.#layers(this.areas.map(({ kind, reach, speed, root, tip, auto }) => ({ kind, reach, speed, root, tip, auto })),
+    if (this.areas.length) data.paint = this.#layers(this.areas.map(({ kind, reach, speed, gust, root, tip, auto }) => ({ kind, reach, speed, gust, root, tip, auto })),
       0, [0, 1, 2, 3, 4].map((n) => this.areas[n]?.raw).concat(this.guard.raw));
     else if (this.lost.has("paint")) data.paint = paint;
     if (this.effects.length) data.effects = this.#layers(this.effects.map(({ kind, colour, reach, speed, scale, behind }) => ({ kind, colour, reach, speed, scale, behind })),
       2, this.effects.map((effect) => effect.raw));
     else if (this.lost.has("effects")) data.effects = effects;
     if (this.eyes.length) data.blink = this.#blink();
+    if (this.ring) data.ring = this.ring;
     return data;
   }
 
@@ -310,9 +328,9 @@ export class Movement {
     pack(this.eyes.map((eye) => eye.study), this.eyes.length, image.data);
     context.putImageData(image, 0, 0);
     return {
-      parts: this.eyes.map((eye) => ({ ...Object.fromEntries(POINTS.map((key) => [key, eye[key]])), lid: eye.lid, grain: Math.round(eye.study.grain * 100) / 100, strands: eye.strands,
+      parts: this.eyes.map((eye) => ({ ...Object.fromEntries(POINTS.map((key) => [key, eye[key]])), lid: eye.lid, grain: Math.round(eye.study.grain * 100) / 100, iris: eye.iris, own: !!eye.mine, strands: eye.strands,
         ...Object.fromEntries(Object.keys(eye.study.colours).map((key) => [key, round(eye[key])])) })),
-      rate: this.often, layers: { Map: context.canvas.toDataURL("image/png") }
+      rate: this.often, gleam: this.gleam, layers: { Map: context.canvas.toDataURL("image/png") }
     };
   }
 
