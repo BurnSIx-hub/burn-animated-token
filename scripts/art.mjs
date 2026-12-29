@@ -1,6 +1,7 @@
 import { VERTEX, PARTS, fragment } from "./shader.mjs";
 import { EFFECTS, sound as soundEffect, tuneEffects } from "./effects.mjs";
 import { blank, frame, gleam, shut, sound as soundBlink, tuneBlink } from "./blink.mjs";
+import { blank as blankLimbs, sound as soundLimbs, tuneLimbs, turnLimbs } from "./limbs.mjs";
 import { TURN, blank as blankRing, pictures, sound as soundRing, tuneRing, undressed } from "./ring.mjs";
 import { cold, frames } from "./fire.mjs";
 import { built } from "./compile.mjs";
@@ -18,12 +19,20 @@ const ease = (x) => { x = Math.min(Math.max(x, 0), 1); return x * x * (3 - 2 * x
 const breathing = (t) => t < INHALE ? 0.5 - 0.5 * Math.cos(Math.PI * t / INHALE)
   : 0.5 + 0.5 * Math.cos(Math.PI * (t - INHALE) / (1 - INHALE));
 
+const bitmapOf = async (url) => createImageBitmap(await (await fetch(url)).blob(), { premultiplyAlpha: "premultiply", colorSpaceConversion: "none" });
+
+/** Masks of the paint and of the limbs, one under another in a single picture. Where a file has none, nothing moves. */
+async function stack(urls) {
+  const bitmaps = await Promise.all(urls.map((url) => url && bitmapOf(url))), { width, height } = bitmaps.find(Boolean);
+  const sheet = new OffscreenCanvas(width, height * bitmaps.length), context = sheet.getContext("2d");
+  bitmaps.forEach((bitmap, i) => { if (bitmap) context.drawImage(bitmap, 0, i * height, width, height); });
+  return new PIXI.BaseTexture(sheet.transferToImageBitmap(), { alphaMode: PIXI.ALPHA_MODES.PMA, mipmap: PIXI.MIPMAP_MODES.OFF, scaleMode: PIXI.SCALE_MODES.LINEAR });
+}
+
 /** A layer packed as a data URL. Maps hold numbers, so their colours must not be touched. The editor gives textures of its own. */
 async function unpack(url) {
   if (url instanceof PIXI.BaseTexture) return url;
-  const blob = await (await fetch(url)).blob();
-  const bitmap = await createImageBitmap(blob, { premultiplyAlpha: "premultiply", colorSpaceConversion: "none" });
-  return new PIXI.BaseTexture(bitmap, { alphaMode: PIXI.ALPHA_MODES.PMA, mipmap: PIXI.MIPMAP_MODES.ON, scaleMode: PIXI.SCALE_MODES.LINEAR });
+  return new PIXI.BaseTexture(await bitmapOf(url), { alphaMode: PIXI.ALPHA_MODES.PMA, mipmap: PIXI.MIPMAP_MODES.ON, scaleMode: PIXI.SCALE_MODES.LINEAR });
 }
 
 /** One animated character: the layers from its .live.json file and the shader that puts them together. */
@@ -38,7 +47,7 @@ export class LiveArt {
     const number = Number.isFinite, point = (p) => Array.isArray(p) && p.length === 2 && p.every(number);
     const { size, loop, breath, paint, drop } = data ?? {}, within = (v, most) => number(v) && v >= 0 && v <= most;
     if (!point(size) || size.some((v) => v < 1 || v > 4096) || !number(loop) || loop <= 0) return false;
-    const own = (part) => ["effects", "blink", "ring"].includes(part) && typeof data[part] !== "object"; // not even a list of settings: their own checks leave it out
+    const own = (part) => ["effects", "blink", "limbs", "ring"].includes(part) && typeof data[part] !== "object"; // not even a list of settings: their own checks leave it out
     if (!PARTS.every((part) => own(part) || LiveArt.#plain(data[part]))) return false;
     if (drop && !(point(drop.tip) && point(drop.size) && number(drop.fall) && Array.isArray(drop.bend) && drop.bend.length === 3 && drop.bend.every(number))) return false;
     if (!breath || !["rise", "wide", "top", "belt", "cx", "chest"].every((key) => number(breath[key]))) return false;
@@ -55,6 +64,7 @@ export class LiveArt {
 
   static soundBlink({ blink }) { return soundBlink(blink); }
   static soundRing({ ring }) { return soundRing(ring); }
+  static soundLimbs({ limbs }) { return soundLimbs(limbs); }
 
   /** Uniforms may only be numbers or lists of them, layers only pictures inside the file itself. */
   static #plain(part) {
@@ -84,8 +94,12 @@ export class LiveArt {
       console.warn(`burn-animated-token | ${url}: the ring is damaged or made in a newer version, the token keeps the ring of Foundry`);
       delete data.ring;
     }
+    if (!LiveArt.soundLimbs(data)) {
+      console.warn(`burn-animated-token | ${url}: the head and the arms are damaged or made in a newer version, they stay still`);
+      delete data.limbs;
+    }
     // What cannot be shown is left out, and only that: a broken effect must not take the eyes with it
-    const extra = ["blink", "effects", "ring"].filter((part) => data[part]);
+    const extra = ["blink", "effects", "limbs", "ring"].filter((part) => data[part]);
     let reason;
     for (const without of [[], ...extra.map((part) => [part]), ...extra.length > 1 ? [extra] : []]) {
       try {
@@ -117,17 +131,27 @@ export class LiveArt {
     const { data } = this;
     const [width, height] = data.size;
     const uniforms = this.uniforms = {
-      image: PIXI.Texture.EMPTY, size: [width, height], turn: 0, level: 0, imageLevel: 0, inhale: 0,
+      image: PIXI.Texture.EMPTY, masks: PIXI.Texture.EMPTY, masksRows: 1, size: [width, height], turn: 0, level: 0, imageLevel: 0, inhale: 0,
       breath: [0, 0, 0, 1], chest: [0, 0], spread: [1, 1], paintArrow: new Float32Array(20), paintMove: new Float32Array(20),
       paintWind: new Float32Array(20), paintGust: new Float32Array(5),
       fxColour: new Float32Array(EFFECTS * 4), fxMove: new Float32Array(EFFECTS * 4), fxCount: 0,
-      dropA: [0, 0, 1, 1], dropB: [0, 0, 1, 1], dropAlpha: [0, 0], ...blank(), ...blankRing()
+      dropA: [0, 0, 1, 1], dropB: [0, 0, 1, 1], dropAlpha: [0, 0], ...blank(), ...blankRing(), ...blankLimbs()
     };
     this.tune();
     // Everything a part lists is a uniform named after it: hair.box → hairBox
     const waiting = [];
+    const own = data.masks instanceof PIXI.BaseTexture ? data.masks : null; // of the editor: they change while the user paints
+    const { MaskA, MaskB } = data.paint?.layers ?? {}, masks = [...data.paint ? [MaskA, MaskB] : [], ...data.limbs ? [data.limbs.layers?.Map] : []];
+    const together = (base, rows) => {
+      if (!own) this.#layers.push(base);
+      this.#textures.push(uniforms.masks = new PIXI.Texture(base));
+      uniforms.masksRows = rows;
+    };
+    if (own) together(own, 3);
+    else if (masks.some(Boolean)) waiting.push(stack(masks).then((base) => together(base, masks.length)));
     for (const part of PARTS) {
       for (const [key, value] of Object.entries(data[part]?.uniforms ?? {})) uniforms[part + key] = value;
+      if (["paint", "limbs"].includes(part)) continue; // theirs are in the masks
       for (const [key, value] of Object.entries(data[part]?.layers ?? {})) {
         waiting.push(unpack(value).then((base) => {
           if (base !== value) this.#layers.push(base); // the editor's own are not ours to free
@@ -202,6 +226,7 @@ export class LiveArt {
     uniforms.fxCount = data.effects?.parts.length ?? 0;
     tuneBlink(data.blink?.parts ?? [], uniforms);
     tuneRing(data.ring, uniforms);
+    tuneLimbs(data.limbs?.parts ?? [], uniforms);
     this.#eye = Math.max(0, ...(data.blink?.parts ?? []).map((eye) => frame(eye).w));
     uniforms.paintMove.fill(0);
     for (const [i, { kind, reach, gust = GUST, root, tip }] of (data.paint?.parts ?? []).entries()) {
@@ -243,6 +268,7 @@ export class LiveArt {
       uniforms.ringPlace[3] = seconds * data.ring.speed / TURN % 1;
       uniforms.ringFlash = flash ?? [0, 0, 0, 0];
     }
+    if (data.limbs) turnLimbs(data.limbs.parts, seconds, uniforms);
     if (data.drop) this.#drip(t);
     if (data.blink) {
       uniforms.blinkSeen = (seen ?? wide / data.size[0] * Math.max(...data.size)) / Math.max(...data.size);
@@ -261,7 +287,7 @@ export class LiveArt {
 
   /** Nothing sways or breathes in this one picture. @returns {object} What to put back after it is drawn */
   #hold() {
-    const { uniforms } = this, still = { inhale: 0, paintMove: new Float32Array(20), hairAmp: [0, 0], fringeAmp: 0, tailAmp: 0, capeAmp: 0 };
+    const { uniforms } = this, still = { inhale: 0, paintMove: new Float32Array(20), hairAmp: [0, 0], fringeAmp: 0, tailAmp: 0, capeAmp: 0, limbsTurn: new Float32Array(uniforms.limbsTurn.length) };
     const moving = Object.fromEntries(Object.keys(still).filter((key) => key in uniforms).map((key) => [key, uniforms[key]]));
     for (const key of Object.keys(moving)) uniforms[key] = still[key];
     return moving;

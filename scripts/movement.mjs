@@ -1,7 +1,8 @@
-import { Baker, blur, guessArrow } from "./bake.mjs";
+import { Baker, blur, guessArrow, guessJoint } from "./bake.mjs";
 import { EFFECTS, KINDS, isEffect, spread } from "./effects.mjs";
 import { GUST, PACKED } from "./art.mjs";
 import { EYES, SHEET, frame } from "./blink.mjs";
+import { LIMBS, PARTS_OF_BODY, isLimb } from "./limbs.mjs";
 import { newRing } from "./ring.mjs";
 import { Pixels, guess, pack, study } from "./eyes.mjs";
 
@@ -23,7 +24,7 @@ function sheet(width, height) {
 const POINTS = ["inner", "outer", "top", "bottom"];
 const dot = (p) => p.map((v) => Math.round(v * 10) / 10);
 
-/** Everything the user sets for one token: painted areas, what stands still, breathing, eyes, effects. */
+/** Everything the user sets for one token: painted areas, the head and the arms, what stands still, breathing, eyes, effects. */
 export class Movement {
   /**
    * @param {HTMLCanvasElement} picture
@@ -31,7 +32,7 @@ export class Movement {
    */
   static async create(picture, saved) {
     const movement = new Movement(picture, saved);
-    for (const part of ["paint", "effects"]) {
+    for (const part of ["paint", "effects", "limbs"]) {
       if (saved?.[part]) await movement.#restore(part, saved[part]).catch((error) => {
         console.warn("burn-animated-token | The paint is damaged:", error);
         movement.lost.add(part);
@@ -57,13 +58,15 @@ export class Movement {
     this.breath = { ...(saved?.breath ?? this.#guessBreath()) };
     this.areas = [];
     this.effects = [];
+    this.limbs = [];
     this.eyes = (saved?.blink?.parts ?? []).map((eye) => ({ ...structuredClone(eye), study: null, mine: eye.own && eye.iris ? eye.iris.slice(0, 3) : null }));
     this.often = saved?.blink?.rate ?? 1;
     this.gleam = saved?.blink ? saved.blink.gleam ?? 0 : 0.5; // eyes finished earlier stay as they were
     this.ring = saved?.ring ? structuredClone(saved.ring) : null;
     this.guard = this.#blank();
-    this.pixels = [0, 1, 2, 3].map(() => new Uint8Array(this.width * this.height * 4).fill(255));
-    this.textures = this.pixels.map((pixels) => PIXI.BaseTexture.fromBuffer(pixels, this.width, this.height,
+    const one = this.width * this.height * 4, masks = new Uint8Array(one * 3).fill(255); // two of the paint and one of the limbs, as the shader takes them
+    this.pixels = [masks.subarray(0, one), masks.subarray(one, one * 2), new Uint8Array(one).fill(255), new Uint8Array(one).fill(255), masks.subarray(one * 2)];
+    this.textures = [[masks, 3], [this.pixels[2], 1], [this.pixels[3], 1]].map(([pixels, rows]) => PIXI.BaseTexture.fromBuffer(pixels, this.width, this.height * rows,
       { alphaMode: PIXI.ALPHA_MODES.NPM, mipmap: PIXI.MIPMAP_MODES.OFF, scaleMode: PIXI.SCALE_MODES.LINEAR }));
     this.picture = picture;
     this.sheets = pack([], EYES);
@@ -120,16 +123,16 @@ export class Movement {
       context.drawImage(image, 0, 0);
       return context.getImageData(0, 0, this.width, this.height).data;
     };
-    const sheets = [await read(draft.A), await read(draft.B)];
+    const sheets = [await read(draft.A), ...draft.B ? [await read(draft.B)] : []];
     const channel = (n) => Uint8Array.from(this.solid, (_, i) => sheets[(n / 3) | 0][i * 4 + n % 3]);
-    this[name === "paint" ? "areas" : "effects"] = parts.map((part, i) => ({ ...structuredClone(part), ...this.#blank(), raw: channel(i) }));
+    this[name === "paint" ? "areas" : name] = parts.map((part, i) => ({ ...structuredClone(part), ...this.#blank(), raw: channel(i) }));
     if (name === "paint") this.guard.raw = channel(AREAS);
   }
 
   /** Remember how everything was, right before a change. */
   mark() {
     const copy = ({ raw, ...rest }) => ({ ...rest, raw: raw.slice(), dirty: true });
-    this.#past.push({ areas: this.areas.map(copy), effects: this.effects.map(copy), guard: copy(this.guard), breath: structuredClone(this.breath), ring: structuredClone(this.ring),
+    this.#past.push({ areas: this.areas.map(copy), effects: this.effects.map(copy), limbs: this.limbs.map(copy), guard: copy(this.guard), breath: structuredClone(this.breath), ring: structuredClone(this.ring),
       eyes: this.eyes.map(({ study, ...eye }) => ({ ...structuredClone(eye), study })), often: this.often, gleam: this.gleam });
     if (this.#past.length > UNDO) this.#past.shift();
     this.changed = true;
@@ -148,6 +151,12 @@ export class Movement {
       const effect = { kind, colour: null, reach: 1, speed: 1, scale: 1, behind: false, ...this.#blank() };
       this.effects.push(effect);
       return effect;
+    }
+    if (Object.hasOwn(PARTS_OF_BODY, kind)) {
+      if (this.limbs.length >= LIMBS) return null;
+      const limb = { kind, intensity: 1, speed: 1, root: [0, 0], tip: [0, 1], auto: true, ...this.#blank() };
+      this.limbs.push(limb);
+      return limb;
     }
     if (this.areas.length >= AREAS) return null;
     const area = { kind, ...START[kind], root: [0, 0], tip: [0, 1], auto: true, ...this.#blank() };
@@ -219,12 +228,13 @@ export class Movement {
     this.eyes = this.eyes.filter((a) => a !== area);
     this.areas = this.areas.filter((a) => a !== area);
     this.effects = this.effects.filter((a) => a !== area);
+    this.limbs = this.limbs.filter((a) => a !== area);
     this.guard.dirty = true; // the masks have to be put together again
   }
 
-  /** One touch of the brush. A pixel moves with one area only, so new paint takes it from the others. Effects may overlap anything. */
+  /** One touch of the brush. A pixel moves with one area only, so new paint takes it from the others. The same goes for the head and the arms, but they carry areas with them. Effects may overlap anything. */
   dab(area, x, y, radius, erase = false) {
-    const { width, height } = this, all = isEffect(area) ? [area] : [...this.areas, this.guard];
+    const { width, height } = this, all = isEffect(area) ? [area] : isLimb(area) ? this.limbs : [...this.areas, this.guard];
     x = x / CELL - 0.5; y = y / CELL - 0.5; radius /= CELL;
     for (let j = Math.max(0, Math.floor(y - radius)); j <= Math.min(height - 1, Math.ceil(y + radius)); j++) {
       for (let i = Math.max(0, Math.floor(x - radius)); i <= Math.min(width - 1, Math.ceil(x + radius)); i++) {
@@ -251,14 +261,19 @@ export class Movement {
   /** Recalculate what has changed and hand it to the video card. */
   bake() {
     const eyes = this.#look();
-    const all = [...this.areas, ...this.effects, this.guard];
+    const all = [...this.areas, ...this.effects, ...this.limbs, this.guard];
     if (!all.some((a) => a.dirty)) return eyes;
     for (const area of all) {
       if (!area.dirty) continue;
       const paint = Float32Array.from(area.raw, (v) => v / 255);
       if (area === this.guard) area.soft = this.baker.guard(paint);
       else if (isEffect(area)) area.soft = spread(paint, this.width, this.height, area, blur);
-      else {
+      else if (isLimb(area)) {
+        const { edge, sharp } = PARTS_OF_BODY[area.kind];
+        area.soft = this.baker.extend(paint, edge, sharp);
+        const guess = area.auto && guessJoint(area, paint, this.solid, this.width, [this.breath.cx / CELL, this.breath.chest / CELL]);
+        if (guess) for (const end of ["root", "tip"]) area[end] = guess[end].map((v) => Math.round(v * CELL));
+      } else {
         // The stronger the sway, the wider the soft edge: otherwise the picture would fold there
         area.soft = this.baker.soften(paint, Math.max(2.5, Math.round(area.reach * 0.9 / CELL * 2) / 2));
         const guess = area.auto && guessArrow(paint, this.solid, this.width, this.height);
@@ -273,6 +288,10 @@ export class Movement {
     for (let n = 0; n < EFFECTS; n++) {
       const pixels = this.pixels[2 + ((n / 3) | 0)], soft = this.effects[n]?.soft;
       for (let i = 0, at = n % 3, all = this.width * this.height; i < all; i++, at += 4) pixels[at] = soft ? Math.round(255 * soft[i]) : 0;
+    }
+    for (let n = 0; n < LIMBS; n++) {
+      const soft = this.limbs[n]?.soft;
+      for (let i = 0, at = n, all = this.width * this.height; i < all; i++, at += 4) this.pixels[4][at] = soft ? Math.round(255 * soft[i]) : 0;
     }
     for (const texture of this.textures) texture.update();
     return true;
@@ -307,9 +326,9 @@ export class Movement {
 
   /** Contents of the .live.json file. Movement made in other ways stays as it was. */
   toJSON() {
-    for (const area of [...this.areas, ...this.effects].filter((a) => this.empty(a))) this.remove(area);
+    for (const area of [...this.areas, ...this.effects, ...this.limbs].filter((a) => this.empty(a))) this.remove(area);
     this.bake();
-    const { paint, effects, blink, ring, ...rest } = this.saved ?? { format: 1, size: this.size, loop: 4 };
+    const { paint, effects, limbs, blink, ring, ...rest } = this.saved ?? { format: 1, size: this.size, loop: 4 };
     const data = { ...rest, breath: this.breath };
     // Paint that could not be read still works until there is a new one
     if (this.areas.length) data.paint = this.#layers(this.areas.map(({ kind, reach, speed, gust, root, tip, auto }) => ({ kind, reach, speed, gust, root, tip, auto })),
@@ -318,6 +337,11 @@ export class Movement {
     if (this.effects.length) data.effects = this.#layers(this.effects.map(({ kind, colour, reach, speed, scale, behind }) => ({ kind, colour, reach, speed, scale, behind })),
       2, this.effects.map((effect) => effect.raw));
     else if (this.lost.has("effects")) data.effects = effects;
+    if (this.limbs.length) data.limbs = {
+      parts: this.limbs.map(({ kind, intensity, speed, root, tip, auto }) => ({ kind, intensity, speed, root, tip, auto })),
+      layers: { Map: this.#pack((c, i) => this.pixels[4][i * 4 + c]) }, draft: { A: this.#pack((c, i) => this.limbs[c]?.raw[i] ?? 0) }
+    };
+    else if (this.lost.has("limbs")) data.limbs = limbs;
     if (this.eyes.length) data.blink = this.#blink();
     if (this.ring) data.ring = this.ring;
     return data;

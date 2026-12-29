@@ -83,5 +83,10 @@
   "BLT.Editor.gust": "Gusts",
   "BLT.Editor.gleam": "Light in the Eyes",
   "BLT.Editor.iris": "Iris",
-  "BLT.Editor.irisHint": "Circle the iris: press on the pupil and pull to its edge. A light will slowly wander over it."
+  "BLT.Editor.irisHint": "Circle the iris: press on the pupil and pull to its edge. A light will slowly wander over it.",
+  "BLT.Editor.head": "Head",
+  "BLT.Editor.arm": "Arm",
+  "BLT.Editor.intensity": "Intensity",
+  "BLT.Editor.headHint": "Paint the head together with its hair and hat. The arrow goes from the neck to the crown: the head turns at the neck.",
+  "BLT.Editor.armHint": "Paint the arm together with what it holds. The arrow goes from the shoulder to the wrist. Arms held away from the body work best: a pressed one would pull the body along."
 }

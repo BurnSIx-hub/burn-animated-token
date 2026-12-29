@@ -1,12 +1,14 @@
 import { GUST, LiveArt } from "./art.mjs";
 import { EYES, STRANDS, frame } from "./blink.mjs";
 import { EFFECTS, KINDS, colourOf, isEffect } from "./effects.mjs";
+import { LIMBS, PARTS_OF_BODY, isLimb } from "./limbs.mjs";
 import { RINGS, edges, ringColour } from "./ring.mjs";
 import { AREAS, Movement } from "./movement.mjs";
 import { locate, readPicture, save } from "./files.mjs";
 
 const { ApplicationV2, DialogV2 } = foundry.applications.api;
 const COLOURS = [[255, 159, 67], [76, 201, 240], [179, 136, 255], [123, 216, 143], [255, 107, 157]];
+const BODY = [[255, 92, 80], [84, 120, 255], [240, 222, 70]];
 const GUARD = [235, 235, 235];
 const t = (key, data) => data ? game.i18n.format(`BLT.Editor.${key}`, data) : game.i18n.localize(`BLT.Editor.${key}`);
 const css = (colour) => `rgb(${colour.join()})`;
@@ -72,7 +74,7 @@ export class Editor extends ApplicationV2 {
 
   static #opening = false;
 
-  #what; // index of an area, "fx0" and so on for effects, "eye0" for eyes, "eye" for one to be drawn, "guard", "ring" or "breath"
+  #what; // index of an area, "fx0" and so on for effects, "lb0" for the head and the arms, "eye0" for eyes, "eye" for one to be drawn, "guard", "ring" or "breath"
   #shut = false; // the eyes are kept closed to look at the lids
   #tool = "brush";
   #brush = 70;
@@ -93,8 +95,8 @@ export class Editor extends ApplicationV2 {
   get #ring() { return this.#what === "ring" ? this.movement.ring : null; }
 
   get #area() {
-    const { areas, effects, guard } = this.movement, what = this.#what;
-    return typeof what === "number" ? areas[what] : what === "guard" ? guard : what.startsWith("fx") ? effects[Number(what.slice(2))] : null;
+    const { areas, effects, limbs, guard } = this.movement, what = this.#what;
+    return typeof what === "number" ? areas[what] : what === "guard" ? guard : what.startsWith("lb") ? limbs[Number(what.slice(2))] : what.startsWith("fx") ? effects[Number(what.slice(2))] : null;
   }
 
   /* ---- Window ---- */
@@ -213,12 +215,13 @@ export class Editor extends ApplicationV2 {
    * so a new one is added when it is chosen, and until it is ready the old shader goes on.
    */
   async #build() {
-    const { movement } = this, [MaskA, MaskB, FxA, FxB] = movement.textures;
+    const { movement } = this, [masks, FxA, FxB] = movement.textures;
     const kinds = this.#needed();
-    const { paint, effects, blink, ring, ...rest } = structuredClone(movement.saved ?? { format: 1, size: movement.size, loop: 4 });
-    const data = { ...rest, breath: movement.breath, paint: { parts: movement.areas, layers: { MaskA, MaskB } } };
+    const { paint, effects, limbs, blink, ring, ...rest } = structuredClone(movement.saved ?? { format: 1, size: movement.size, loop: 4 });
+    const data = { ...rest, breath: movement.breath, masks, paint: { parts: movement.areas } };
     if (movement.eyes.length) data.blink = { parts: movement.eyes, rate: movement.often, gleam: movement.gleam, layers: { Map: movement.sheet } };
     if (movement.effects.length) data.effects = { parts: movement.effects, kinds: [...kinds].filter((kind) => Object.hasOwn(KINDS, kind)), layers: { MaskA: FxA, MaskB: FxB } };
+    if (movement.limbs.length) data.limbs = { parts: movement.limbs };
     if (movement.ring) data.ring = { ...movement.ring };
     this.#building = true;
     this.#tried = [...kinds].sort().join();
@@ -231,6 +234,7 @@ export class Editor extends ApplicationV2 {
         kinds.clear();
         delete data.effects;
         delete data.blink;
+        delete data.limbs;
         delete data.ring;
         art = await LiveArt.from(data, this.renderer);
       }
@@ -249,7 +253,7 @@ export class Editor extends ApplicationV2 {
   }
 
   /** What the shader must be able to draw. */
-  #needed() { return new Set([...this.movement.effects.map(({ kind }) => kind), ...this.movement.eyes.length ? ["eyes"] : [], ...this.movement.ring ? [`ring-${this.movement.ring.kind}`] : []]); }
+  #needed() { return new Set([...this.movement.effects.map(({ kind }) => kind), ...this.movement.eyes.length ? ["eyes"] : [], ...this.movement.limbs.length ? ["limbs"] : [], ...this.movement.ring ? [`ring-${this.movement.ring.kind}`] : []]); }
 
   /** Whether a kind has been added since the shader was made. A refused one is asked for again only after it was taken away. */
   #missing() {
@@ -262,7 +266,7 @@ export class Editor extends ApplicationV2 {
 
   #panel() {
     this.#sliding = false;
-    const { movement } = this, { areas, effects, eyes, breath } = movement, what = this.#what, area = this.#area, eye = this.#eye, ring = this.#ring;
+    const { movement } = this, { areas, effects, limbs, eyes, breath } = movement, what = this.#what, area = this.#area, eye = this.#eye, ring = this.#ring;
     const row = (id, colour, icon, label, index) => `<li class="${what === id ? "active" : ""}">
       <button type="button" class="blt-row" data-action="pick" data-what="${id}" aria-pressed="${what === id}"><i class="${icon}" style="color:${colour}" inert></i><span>${label}</span></button>
       ${index === undefined ? "" : `<button type="button" class="icon fa-solid fa-trash" data-action="remove" data-index="${index}" data-tooltip="${t("remove")}" aria-label="${t("remove")}"></button>`}</li>`;
@@ -270,6 +274,11 @@ export class Editor extends ApplicationV2 {
     const rows = areas.map((a, i) => {
       count[a.kind] = (count[a.kind] ?? 0) + 1;
       return row(i, css(COLOURS[i]), a.kind === "hair" ? "fa-solid fa-wand-magic-sparkles" : "fa-solid fa-flag", `${t(a.kind)} ${count[a.kind]}`, i);
+    });
+    const arms = limbs.filter(({ kind }) => kind === "arm"), heads = limbs.filter(({ kind }) => kind === "head");
+    const body = limbs.map((limb, i) => {
+      const alike = limb.kind === "arm" ? arms : heads;
+      return row(`lb${i}`, css(BODY[i]), PARTS_OF_BODY[limb.kind].icon, `${t(limb.kind)} ${alike.length > 1 ? alike.indexOf(limb) + 1 : ""}`, `lb${i}`);
     });
     const same = {};
     const shown = effects.map((effect, i) => {
@@ -299,6 +308,10 @@ export class Editor extends ApplicationV2 {
         ${slider("scale", 0.4, 2.5, 0.05, area.scale)}${slider("reach", 0.1, 2, 0.05, area.reach)}${slider("speed", 0.1, 3, 0.05, area.speed)}
         <label class="checkbox"><input type="checkbox" name="behind" ${area.behind ? "checked" : ""}> ${t("behind")}</label>
         <p class="hint">${t("effectHint")}</p>`;
+    } else if (area && isLimb(area)) {
+      settings = `<div class="blt-tools">${tool("brush", "fa-paintbrush")}${tool("eraser", "fa-eraser")}${tool("arrow", "fa-arrow-down-long")}</div>
+        ${slider("size", 10, 300, 2, this.#brush)}${slider("intensity", 0, 3, 0.05, area.intensity)}${slider("speed", 0.25, 3, 0.05, area.speed)}
+        <p class="hint">${t(`${area.kind}Hint`)}</p>`;
     } else if (area) {
       const free = what === "guard";
       if (free && this.#tool === "arrow") this.#tool = "brush";
@@ -311,9 +324,9 @@ export class Editor extends ApplicationV2 {
     const focus = panel.contains(activeElement) && [...activeElement.attributes] // the keyboard goes on from where it was
       .filter(({ name }) => /^(name|data-(action|what|tool|kind|index))$/.test(name)).map(({ name, value }) => `[${name}="${value}"]`).join("");
     panel.innerHTML = `<ul class="blt-list">
-        ${row("breath", "var(--color-text-secondary)", "fa-solid fa-lungs", t("breath"))}${rows.join("")}
+        ${row("breath", "var(--color-text-secondary)", "fa-solid fa-lungs", t("breath"))}${body.join("")}${rows.join("")}
         ${row("guard", css(GUARD), "fa-solid fa-lock", t("guard"))}${eyes.map((_, i) => row(`eye${i}`, "var(--color-text-secondary)", "fa-solid fa-eye", `${t("eye")} ${i + 1}`, `eye${i}`)).join("")}${shown.join("")}${movement.ring ? row("ring", ringColour(movement.ring), `fa-solid ${RINGS[movement.ring.kind].icon}`, t("ring"), "ring") : ""}</ul>
-      <div class="blt-buttons blt-add">${["hair", "cloth"].map((kind) => `<button type="button" data-action="add" data-kind="${kind}" ${areas.length < AREAS ? "" : "disabled"}><i class="fa-solid fa-plus" inert></i> ${t(kind)}</button>`).join("")}<button type="button" data-action="add" data-kind="glow" ${effects.length < EFFECTS ? "" : "disabled"}><i class="fa-solid fa-plus" inert></i> ${t("effect")}</button><button type="button" data-action="add" data-kind="eye" ${eyes.length < EYES ? "" : "disabled"}><i class="fa-solid fa-plus" inert></i> ${t("eye")}</button><button type="button" data-action="add" data-kind="ring" ${movement.ring ? "disabled" : ""}><i class="fa-solid fa-plus" inert></i> ${t("ring")}</button></div>
+      <div class="blt-buttons blt-add">${Object.keys(PARTS_OF_BODY).map((kind) => `<button type="button" data-action="add" data-kind="${kind}" ${limbs.length < LIMBS ? "" : "disabled"}><i class="fa-solid fa-plus" inert></i> ${t(kind)}</button>`).join("")}${["hair", "cloth"].map((kind) => `<button type="button" data-action="add" data-kind="${kind}" ${areas.length < AREAS ? "" : "disabled"}><i class="fa-solid fa-plus" inert></i> ${t(kind)}</button>`).join("")}<button type="button" data-action="add" data-kind="glow" ${effects.length < EFFECTS ? "" : "disabled"}><i class="fa-solid fa-plus" inert></i> ${t("effect")}</button><button type="button" data-action="add" data-kind="eye" ${eyes.length < EYES ? "" : "disabled"}><i class="fa-solid fa-plus" inert></i> ${t("eye")}</button><button type="button" data-action="add" data-kind="ring" ${movement.ring ? "disabled" : ""}><i class="fa-solid fa-plus" inert></i> ${t("ring")}</button></div>
       <hr>${settings}`;
     if (focus) (panel.querySelector(`${focus}:not(:disabled)`) ?? panel.querySelector(".active .blt-row"))?.focus({ preventScroll: true });
     this.element.querySelector("[data-action=undo]").disabled = !movement.canUndo;
@@ -337,8 +350,8 @@ export class Editor extends ApplicationV2 {
       this.#fit();
       return this.#pick("ring");
     }
-    const { areas, effects } = this.movement, added = this.movement.add(kind);
-    this.#pick(isEffect(added) ? `fx${effects.length - 1}` : String(areas.length - 1));
+    const { areas, effects, limbs } = this.movement, added = this.movement.add(kind);
+    this.#pick(isLimb(added) ? `lb${limbs.length - 1}` : isEffect(added) ? `fx${effects.length - 1}` : String(areas.length - 1));
   }
 
   #remove(index) {
@@ -351,6 +364,10 @@ export class Editor extends ApplicationV2 {
     if (index.startsWith("eye")) {
       movement.remove(movement.eyes[Number(index.slice(3))]);
       return this.#pick(movement.eyes.length ? "eye0" : "breath");
+    }
+    if (index.startsWith("lb")) {
+      movement.remove(movement.limbs[Number(index.slice(2))]);
+      return this.#pick(movement.limbs.length ? "lb0" : movement.areas.length ? "0" : "breath");
     }
     movement.remove(effect ? movement.effects[Number(index.slice(2))] : movement.areas[Number(index)]);
     const left = effect ? movement.effects : movement.areas;
@@ -582,8 +599,8 @@ export class Editor extends ApplicationV2 {
 
   /** The paint itself, as the user sees it over the picture. */
   #colour() {
-    const { width, height, areas, effects, guard } = this.movement, context = this.tint.getContext("2d"), image = context.createImageData(width, height);
-    const layers = [...areas.map((a, i) => [a, COLOURS[i]]), [guard, GUARD], ...effects.filter((effect) => effect === this.#area).map((effect) => [effect, rgb(colourOf(effect))])];
+    const { width, height, areas, effects, limbs, guard } = this.movement, context = this.tint.getContext("2d"), image = context.createImageData(width, height);
+    const layers = [...areas.map((a, i) => [a, COLOURS[i]]), [guard, GUARD], ...isLimb(this.#area ?? {}) ? limbs.map((limb, i) => [limb, BODY[i]]) : [], ...effects.filter((effect) => effect === this.#area).map((effect) => [effect, rgb(colourOf(effect))])];
     for (const [area, colour] of layers) {
       const strength = isEffect(area) ? 0.35 : area === this.#area ? 0.5 : 0.25;
       for (let i = 0; i < area.raw.length; i++) {
@@ -600,6 +617,7 @@ export class Editor extends ApplicationV2 {
     art.data.breath = movement.breath;
     art.data.paint.parts = movement.areas;
     if (art.data.effects) art.data.effects.parts = movement.effects;
+    if (art.data.limbs) art.data.limbs.parts = movement.limbs;
     if (art.data.blink) Object.assign(art.data.blink, { parts: movement.eyes, rate: movement.often, gleam: movement.gleam });
     art.data.ring = movement.ring;
     if (!this.#building && this.#missing()) this.#build().catch((error) => this.#refused(error));

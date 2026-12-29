@@ -30,6 +30,14 @@ The button is shown to those who are allowed to upload and browse files. To chan
 
 If you replace the original picture with a new one under the same name and press **Bring to Life** again, the module takes the new picture and keeps the paint. The live copy is saved under a numbered name, for example `Name-2.live.webp`.
 
+## Head and arms
+
+1. Press **Head** and paint the head together with its hair and hat. The arrow goes from the neck to the crown.
+2. Press **Arm** and paint the arm together with what it holds. The arrow goes from the shoulder to the wrist.
+3. Choose the **Intensity**. At one the movement is barely noticeable, at zero there is none. Above one and a half the shoulder swings no wider, the elbow and the hand do.
+
+The head turns as a whole, so the face does not stretch. Each part moves in its own rhythm, not in step with the breathing. There can be up to three of them, for example the head and two arms.
+
 ## Effects
 
 There are nine kinds: glow, haze, smoke, fire, sparks, shimmer, lightning, bubbles and snow. A token can have up to six effects.
@@ -74,6 +82,8 @@ The animation can be turned off in the module's settings. Each player decides fo
 ## Limitations
 
 - The module shifts what is drawn but does not paint what was hidden under a lock. The greater the strength, the more visible the edges.
+- Arms held away from the body move best. Leave crossed arms, hands on the belt and hands at the face unpainted: they would pull the body along.
+- With a wide swing small gaps may show under the arm.
 - A fringe over the face and a tail come out worse with the brush than braids and a cape.
 - An effect fades out at the very edge of the picture. If the token is cropped tightly, an aura or smoke will be cut short: leave some empty space around the figure.
 - If a token takes a random picture from a set (`Goblin*.webp`), live copies in the same folder get into the set too. Keep them elsewhere.

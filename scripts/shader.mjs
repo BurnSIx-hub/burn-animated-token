@@ -1,5 +1,6 @@
 import { DICE, GLSL as EFFECTS, defines } from "./effects.mjs";
 import { GLSL as BLINK } from "./blink.mjs";
+import { GLSL as LIMBS } from "./limbs.mjs";
 import { GLSL as RING, defines as definesRing } from "./ring.mjs";
 
 /** Builds the shader of a live token. Only the parts the character has are compiled in. */
@@ -33,6 +34,16 @@ uniform vec2 chest, spread;
 vec2 at(vec2 p, vec4 r) { return (p - r.xy + 0.5) / r.zw; }
 bool inside(vec2 u) { return u.x > 0.0 && u.y > 0.0 && u.x < 1.0 && u.y < 1.0; }
 vec4 pick(sampler2D t, vec2 u) { return textureLod(t, u, level); }
+
+#if defined(PAINT) || defined(LIMBS)
+uniform sampler2D masks; // the masks one under another: a video card takes 16 pictures at most, and they are all needed
+uniform float masksRows;
+vec3 mask(vec2 p, float row) {
+  float edge = 0.5 * masksRows / float(textureSize(masks, 0).y);
+  vec2 u = (p + 0.5) / size;
+  return textureLod(masks, vec2(u.x, (clamp(u.y, edge, 1.0 - edge) + row) / masksRows), 0.0).rgb;
+}
+#endif
 
 #ifdef PATCH
 uniform sampler2D patchArt;
@@ -169,15 +180,14 @@ vec4 cape(vec2 p) {
 #endif
 
 #ifdef PAINT
-uniform sampler2D paintMaskA, paintMaskB; // how much each of the five painted areas moves here
 uniform vec4 paintArrow[5]; // root, direction from the root to the tip
 uniform vec4 paintMove[5]; // reach, turn, 1 / length, 1 for cloth
 uniform vec4 paintWind[5]; // turns of four slow waves
 uniform float paintGust[5]; // 0 is an even breeze, 1 is a wind that comes and goes
 /** How far the paint moves this point. */
 vec2 sway(vec2 p) {
-  vec2 u = (p + 0.5) / size, d = vec2(0.0);
-  vec3 a = textureLod(paintMaskA, u, 0.0).rgb, b = textureLod(paintMaskB, u, 0.0).rgb;
+  vec2 d = vec2(0.0);
+  vec3 a = mask(p, 0.0), b = mask(p, 1.0); // how much each of the five painted areas moves here
   float weight[5] = float[5](a.r, a.g, a.b, b.r, b.g);
   for (int i = 0; i < 5; i++) {
     if (weight[i] < 0.003) continue;
@@ -214,8 +224,14 @@ void main() {
   if (inside(h)) d *= 1.0 - textureLod(heldMap, h, 0.0).r;
 #endif
   p += inhale * d;
+#ifdef LIMBS
+  p = bend(p); // hair, eyes and effects go with the head and the arms
+#endif
   vec2 from = p - sway(p);
   color = cape(from);
+#ifdef LIMBS
+  color *= shown;
+#endif
 #ifdef EFFECTS
   color = effects(color, p, from);
 #endif
@@ -224,11 +240,11 @@ void main() {
 #endif
 }`;
 
-export const PARTS = ["patch", "hair", "fringe", "blink", "tail", "drop", "cape", "paint", "effects", "held", "ring"];
+export const PARTS = ["patch", "hair", "fringe", "blink", "tail", "drop", "cape", "paint", "effects", "held", "limbs", "ring"];
 
 /** @param {object} data  The contents of a .live.json file */
 export const fragment = (data) => `#version 300 es
 ${PARTS.filter((part) => data[part]).map((part) => `#define ${part.toUpperCase()}`).join("\n")}
 ${definesRing(data.ring)}
 ${defines(data.effects?.kinds ?? data.effects?.parts.map((part) => part.kind) ?? [])}
-${HEAD}${DICE}${HAIR}${BLINK}${EFFECTS}${RING}${REST}`;
+${HEAD}${DICE}${HAIR}${BLINK}${EFFECTS}${RING}${LIMBS}${REST}`;

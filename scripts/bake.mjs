@@ -44,10 +44,40 @@ export class Baker {
     return out;
   }
 
+  /**
+   * The same for a head or an arm, but the movement goes on far outside the figure: what turns there comes from inside.
+   * `sharp` is how many times sooner than the paint fades the part becomes whole.
+   */
+  extend(paint, sigma, sharp) {
+    const { solid, width, height } = this, over = new Float32Array(paint.length), under = new Float32Array(paint.length).fill(1e-9), own = paint.map((v, i) => v * solid[i]);
+    for (const [wide, share] of [[1, 1], [8, 1e-3]]) { // the farther from the figure, the wider the look around
+      const s = sigma * wide;
+      if (!this.#near.has(s)) this.#near.set(s, blur(solid, width, height, s));
+      const near = this.#near.get(s), some = blur(own, width, height, s);
+      for (let i = 0; i < over.length; i++) { over[i] += share * some[i]; under[i] += share * near[i]; }
+    }
+    return over.map((v, i) => Math.min(1, Math.max(0, sharp * v / under[i])));
+  }
+
   /** What must stand still: fully so up to the edge of the paint. */
   guard(paint) {
     return this.soften(paint, 3).map((v) => Math.min(1, 2 * v));
   }
+}
+
+/** A head or an arm is held where it is closest to the chest, and its far end is the crown or the fingers: a guess for the arrow. */
+export function guessJoint({ kind }, paint, solid, width, [cx, chest]) {
+  const cells = [];
+  for (let i = 0; i < paint.length; i++) {
+    if (paint[i] * solid[i] < 0.5) continue;
+    const x = i % width, y = (i / width) | 0;
+    cells.push([Math.hypot(x - cx, y - chest), x, y]);
+  }
+  if (cells.length < 10) return null;
+  cells.sort((a, b) => a[0] - b[0]);
+  const few = Math.ceil(cells.length * 0.08), middle = (list) => [1, 2].map((n) => list.reduce((sum, cell) => sum + cell[n], 0) / list.length);
+  const root = middle(cells.slice(0, few)), end = middle(cells.slice(-few)), share = kind === "head" ? 1 : 0.72; // the wrist is before the fingers
+  return { root, tip: root.map((v, n) => v + (end[n] - v) * share) };
 }
 
 /** Where the paint starts and ends from top to bottom: a guess for the arrow. */
