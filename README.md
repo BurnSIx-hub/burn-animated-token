@@ -85,7 +85,7 @@ The animation can be turned off in the module's settings. Each player decides fo
 - Arms held away from the body move best. Leave crossed arms, hands on the belt and hands at the face unpainted: they would pull the body along.
 - With a wide swing small gaps may show under the arm.
 - A fringe over the face and a tail come out worse with the brush than braids and a cape.
-- An effect fades out at the very edge of the picture. If the token is cropped tightly, an aura or smoke will be cut short: leave some empty space around the figure.
+- An effect fades out at the very edge of the picture. If the token is cropped tightly, an aura or smoke will be cut short: leave some empty space around the figure. An arm, a weapon or a hat at the very edge will also be cut off as it moves.
 - If a token takes a random picture from a set (`Goblin*.webp`), live copies in the same folder get into the set too. Keep them elsewhere.
 - On very dark or tiny eyes blinking is hardly visible. Eyes behind glasses come out badly.
 - The module does not find the iris in dark, tiny or glowing eyes. Circle it yourself or leave the eyes as they are.

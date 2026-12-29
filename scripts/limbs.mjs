@@ -23,12 +23,14 @@ const within = (value, least, most) => Number.isFinite(value) && value >= least 
 const point = (p) => Array.isArray(p) && p.length === 2 && p.every((v) => within(v, -8192, 8192));
 const whole = (part) => !!part && typeof part === "object" && isLimb(part) && within(part.intensity, 0, 10) && within(part.speed, 0, 100) && point(part.root) && point(part.tip);
 /** Whether the limbs of a .live.json file make sense: anyone may have edited it. */
-export const sound = (limbs) => limbs == null || (Array.isArray(limbs.parts) && limbs.parts.length <= LIMBS && !!limbs.layers && limbs.parts.every(whole));
+export const sound = (limbs) => limbs == null || (Array.isArray(limbs.parts) && limbs.parts.length <= LIMBS && !!limbs.layers && within(limbs.solid ?? 1, 0.01, 1) && limbs.parts.every(whole));
 
-export const blank = () => ({ limbsJoint: new Float32Array(LIMBS * 4).fill(1), limbsTurn: new Float32Array(LIMBS * 4), limbsHead: new Float32Array(LIMBS) });
+export const blank = () => ({ limbsJoint: new Float32Array(LIMBS * 4).fill(1), limbsTurn: new Float32Array(LIMBS * 4), limbsHead: new Float32Array(LIMBS), limbsSolid: 1 });
 
 /** Where the joints are. The angles are found when a frame is drawn. */
-export function tuneLimbs(parts, { limbsJoint, limbsHead, limbsTurn }) {
+export function tuneLimbs({ parts, solid }, uniforms) {
+  const { limbsJoint, limbsHead, limbsTurn } = uniforms;
+  uniforms.limbsSolid = solid ?? 1;
   limbsTurn.fill(0);
   limbsJoint.fill(1); // none here
   for (const [i, { kind, root, tip }] of parts.entries()) {
@@ -53,6 +55,7 @@ export const GLSL = `
 uniform vec4 limbsJoint[${LIMBS}]; // neck or shoulder, crown or wrist
 uniform vec4 limbsTurn[${LIMBS}]; // angle at the first joint, angle at the wrist, then the shift of a head or the angle at an elbow
 uniform float limbsHead[${LIMBS}]; // 1 for a head: it turns as a whole, an arm bends
+uniform float limbsSolid; // how solid the whole figure is: a ghost is not air
 vec2 spin(vec2 r, float a) {
   float s = sin(a), c = cos(a);
   return vec2(c * r.x + s * r.y, c * r.y - s * r.x);
@@ -79,14 +82,18 @@ vec2 bend(vec2 p) {
   for (int i = 0; i < ${LIMBS}; i++) {
     if (limbsJoint[i] == vec4(1.0)) break; // no more of them
     float k = share(here, i);
-    vec2 whole = back(p, i, 1.0);
+    vec2 whole = back(here, i, 1.0);
     bool came = share(whole, i) > 0.95; // what the limb brings here, be it only the air around it
     float there = solid(whole);
-    if (came && k < 0.95 && (there > 0.5 || there > solid(back(p, i, k)))) k = 1.0; // it covers what was here
-    else if (k > 0.003) {
+    if (came && (there > 0.5 * limbsSolid || there > solid(back(p, i, k)))) { // it covers what was here, wherever another limb has gone
+      p = whole;
+      shown = 1.0;
+      continue;
+    }
+    if (k > 0.003) {
       float first = share(back(p, i, k), i), second = share(back(p, i, first), i); // the share of the place it came from, not of this one
       if (abs(second - first) < 0.08) k = second;
-      else if (min(solid(p), there) < 0.5) { // no such place: air beside the limb, and no scraps may show there
+      else if (min(solid(p), there) < 0.5 * limbsSolid) { // no such place: air beside the limb, and no scraps may show there
         if (!came && k > 0.5) shown = 0.0; // the limb has left, and its outline must not stay
         k = came ? 1.0 : 0.0;
       }

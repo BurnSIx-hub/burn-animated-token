@@ -69,11 +69,11 @@ export class Baker {
 export function guessJoint({ kind }, paint, solid, width, [cx, chest]) {
   const cells = [];
   for (let i = 0; i < paint.length; i++) {
-    if (paint[i] * solid[i] < 0.5) continue;
+    if (paint[i] <= 0.5 || solid[i] <= 0.25) continue; // a ghost is see-through all over
     const x = i % width, y = (i / width) | 0;
     cells.push([Math.hypot(x - cx, y - chest), x, y]);
   }
-  if (cells.length < 10) return null;
+  if (!cells.length) return null;
   cells.sort((a, b) => a[0] - b[0]);
   const few = Math.ceil(cells.length * 0.08), middle = (list) => [1, 2].map((n) => list.reduce((sum, cell) => sum + cell[n], 0) / list.length);
   const root = middle(cells.slice(0, few)), end = middle(cells.slice(-few)), share = kind === "head" ? 1 : 0.72; // the wrist is before the fingers

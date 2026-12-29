@@ -55,6 +55,8 @@ export class Movement {
     this.solid = Float32Array.from({ length: this.width * this.height }, (_, i) => data[i * 4 + 3] / 255);
     this.baker = new Baker(this.solid, this.width, this.height);
     this.figure = this.#measure();
+    const seen = this.solid.filter((v) => v > 0.05).sort(); // a ghost is see-through all over, others only at the edges
+    this.opacity = Math.max(0.05, Math.round((seen[Math.floor(seen.length * 0.8)] ?? 1) * 100) / 100);
     this.breath = { ...(saved?.breath ?? this.#guessBreath()) };
     this.areas = [];
     this.effects = [];
@@ -244,7 +246,7 @@ export class Movement {
           const next = other === area && !erase ? Math.max(other.raw[at], v) : other === area || !erase ? Math.min(other.raw[at], 255 - v) : other.raw[at];
           if (next === other.raw[at]) continue;
           other.raw[at] = next;
-          other.dirty = true;
+          other.dirty = other.painted = true;
         }
       }
     }
@@ -253,7 +255,7 @@ export class Movement {
   /** Paint the whole figure at once. What is painted outside it stays. */
   fill(area) {
     area.raw = Uint8Array.from(this.solid, (v, i) => v > 0.5 ? 255 : area.raw[i]);
-    area.dirty = true;
+    area.dirty = area.painted = true; // only new paint moves the arrow: a file and an undo bring their own
   }
 
   empty(area) { return !area.raw.some((v, i) => v > 127 && (isEffect(area) || this.solid[i] > 0.25)); }
@@ -271,7 +273,7 @@ export class Movement {
       else if (isLimb(area)) {
         const { edge, sharp } = PARTS_OF_BODY[area.kind];
         area.soft = this.baker.extend(paint, edge, sharp);
-        const guess = area.auto && guessJoint(area, paint, this.solid, this.width, [this.breath.cx / CELL, this.breath.chest / CELL]);
+        const guess = area.auto && area.painted && guessJoint(area, paint, this.solid, this.width, [this.breath.cx / CELL, this.breath.chest / CELL]);
         if (guess) for (const end of ["root", "tip"]) area[end] = guess[end].map((v) => Math.round(v * CELL));
       } else {
         // The stronger the sway, the wider the soft edge: otherwise the picture would fold there
@@ -279,7 +281,7 @@ export class Movement {
         const guess = area.auto && guessArrow(paint, this.solid, this.width, this.height);
         if (guess) for (const end of ["root", "tip"]) area[end] = guess[end].map((v) => Math.round(v * CELL));
       }
-      area.dirty = false;
+      area.dirty = area.painted = false;
     }
     for (let n = 0; n < 6; n++) {
       const pixels = this.pixels[(n / 3) | 0], soft = this.areas[n]?.soft, { soft: guard } = this.guard;
@@ -338,6 +340,7 @@ export class Movement {
       2, this.effects.map((effect) => effect.raw));
     else if (this.lost.has("effects")) data.effects = effects;
     if (this.limbs.length) data.limbs = {
+      solid: this.opacity,
       parts: this.limbs.map(({ kind, intensity, speed, root, tip, auto }) => ({ kind, intensity, speed, root, tip, auto })),
       layers: { Map: this.#pack((c, i) => this.pixels[4][i * 4 + c]) }, draft: { A: this.#pack((c, i) => this.limbs[c]?.raw[i] ?? 0) }
     };

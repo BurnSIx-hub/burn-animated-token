@@ -221,7 +221,7 @@ export class Editor extends ApplicationV2 {
     const data = { ...rest, breath: movement.breath, masks, paint: { parts: movement.areas } };
     if (movement.eyes.length) data.blink = { parts: movement.eyes, rate: movement.often, gleam: movement.gleam, layers: { Map: movement.sheet } };
     if (movement.effects.length) data.effects = { parts: movement.effects, kinds: [...kinds].filter((kind) => Object.hasOwn(KINDS, kind)), layers: { MaskA: FxA, MaskB: FxB } };
-    if (movement.limbs.length) data.limbs = { parts: movement.limbs };
+    if (movement.limbs.length) data.limbs = { parts: movement.limbs, solid: movement.opacity };
     if (movement.ring) data.ring = { ...movement.ring };
     this.#building = true;
     this.#tried = [...kinds].sort().join();

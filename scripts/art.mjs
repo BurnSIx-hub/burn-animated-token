@@ -150,7 +150,8 @@ export class LiveArt {
     if (own) together(own, 3);
     else if (masks.some(Boolean)) waiting.push(stack(masks).then((base) => together(base, masks.length)));
     for (const part of PARTS) {
-      for (const [key, value] of Object.entries(data[part]?.uniforms ?? {})) uniforms[part + key] = value;
+      // What the window sets is checked and tuned above, a file may not put its own numbers over that
+      if (!["paint", "effects", "blink", "limbs", "ring"].includes(part)) for (const [key, value] of Object.entries(data[part]?.uniforms ?? {})) uniforms[part + key] = value;
       if (["paint", "limbs"].includes(part)) continue; // theirs are in the masks
       for (const [key, value] of Object.entries(data[part]?.layers ?? {})) {
         waiting.push(unpack(value).then((base) => {
@@ -226,7 +227,7 @@ export class LiveArt {
     uniforms.fxCount = data.effects?.parts.length ?? 0;
     tuneBlink(data.blink?.parts ?? [], uniforms);
     tuneRing(data.ring, uniforms);
-    tuneLimbs(data.limbs?.parts ?? [], uniforms);
+    tuneLimbs(data.limbs ?? { parts: [] }, uniforms);
     this.#eye = Math.max(0, ...(data.blink?.parts ?? []).map((eye) => frame(eye).w));
     uniforms.paintMove.fill(0);
     for (const [i, { kind, reach, gust = GUST, root, tip }] of (data.paint?.parts ?? []).entries()) {
