@@ -69,7 +69,7 @@ const within = (value, least, most) => Number.isFinite(value) && value >= least 
 /** Whether the ring of a .live.json file makes sense: anyone may have edited it. */
 export const sound = (ring) => ring == null || (isRing(ring) && within(ring.speed, 0, 100) && within(ring.back, 0, 1) && within(ring.size, 1, 8192)
   && Array.isArray(ring.at) && ring.at.length === 2 && ring.at.every((v) => within(v, -8192, 8192)) && (ring.colour == null || (typeof ring.colour === "string" && /^#[0-9a-f]{6}$/i.test(ring.colour)))
-  && ["bird", "guards", "owl"].every((guest) => ring[guest] == null || typeof ring[guest] === "boolean"));
+  && Object.values(RINGS).every(({ guest }) => ring[guest] == null || typeof ring[guest] === "boolean"));
 
 const TURNS = 256, ROWS = 24, NEAR = 0.54, STEP = 0.007; // the places where the figure is cut: angles, distances from the middle
 export const blank = () => ({ ringPlace: [-9, -9, 1, 0], ringTone: [1, 1, 1, 0], ringBack: 0, ringGuest: 1, ringFlash: [0, 0, 0, 0], ringCut: new Float32Array(TURNS), ringShut: 0 });
@@ -207,6 +207,8 @@ const float TAU = 6.2831853, INNER = ${INNER}, OUTER = ${OUTER}, MIDDLE = 0.5 * 
 float apart(float a, float b) { return fract(a - b + 0.5) - 0.5; }
 /** The remainder of whole numbers: mod() may be a hair off on some cards, and then a leaf jumps. */
 float whole(float a, float b) { return a - b * floor((a + 0.5) / b); }
+/** pow() of a negative number is anything at all. */
+float squared(float x) { return x * x; }
 vec4 over(vec4 a, vec4 b) { return a + b * (1.0 - a.a); }
 /** The chosen colour takes the place of the hue and leaves light and shade as they are. */
 vec3 toned(vec3 c) {
@@ -490,9 +492,10 @@ ${BANDS}
 #endif
 #ifdef COVER
 uniform vec4 ringCut[${TURNS / 4}];
-float cut_(int turn_, int row) {
+float cut_(int turn_, int row) { // whole numbers, 24 bits in each: exp2() may be a hair off on some cards
   int n = turn_ & ${TURNS - 1};
-  return mod(floor(ringCut[n >> 2][n & 3] / exp2(float(row))), 2.0);
+  highp int bits = int(ringCut[n >> 2][n & 3]);
+  return float(bits >> row & 1);
 }
 /** Whether the ring lies over the figure here. */
 float covers(vec2 p) {

@@ -3,7 +3,7 @@ import { EFFECTS, KINDS, isEffect, spread } from "./effects.mjs";
 import { GUST, PACKED } from "./art.mjs";
 import { EYES, SHEET, frame } from "./blink.mjs";
 import { LIMBS, PARTS_OF_BODY, isLimb } from "./limbs.mjs";
-import { FINGERS, HALF } from "./fingers.mjs";
+import { FINGERS, HALF, jointed } from "./fingers.mjs";
 import { joints, length, study as feel } from "./hand.mjs";
 import { newRing } from "./ring.mjs";
 import { Pixels, guess, pack, study } from "./eyes.mjs";
@@ -215,12 +215,19 @@ export class Movement {
 
   /** A new finger from a line drawn from its knuckle to its tip. One drawn over an earlier one takes its place. */
   addFinger(line) {
-    const { parts } = this.fingers, part = joints(line), old = this.#sameFinger(part);
+    const { parts } = this.fingers, part = this.#finger(line), old = this.#sameFinger(part);
     parts.splice(old < 0 ? parts.length : old, 1, part);
     this.fingers.found = null;
   }
 
-  canAddFinger(line) { return this.fingers.parts.length < FINGERS || this.#sameFinger(joints(line)) >= 0; }
+  canAddFinger(line) { return this.fingers.parts.length < FINGERS || this.#sameFinger(this.#finger(line)) >= 0; }
+
+  /** Not every line is a finger: one drawn outside the picture has no bones. */
+  isFinger(line) { return jointed(this.#finger(line)); }
+
+  #finger(line) { return joints(line.map((p) => this.#inside(p))); }
+
+  #inside(p) { return p.map((v, i) => Math.min(this.size[i], Math.max(0, v))); }
 
   #sameFinger(part) {
     const far = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
@@ -229,10 +236,10 @@ export class Movement {
 
   newFingers() { return this.fingers ??= { intensity: 1, speed: 1, often: 1, parts: [], found: null }; }
 
-  /** Move a joint of a finger. */
+  /** Move a joint of a finger. No bone may become so short that it points nowhere. */
   moveFinger(part, key, to) {
-    part[key] = dot(to);
-    if (length(part) < 12) part.tip = [part.root[0] + 12, part.root[1]];
+    const next = { ...part, [key]: dot(this.#inside(to)) };
+    if (jointed(next)) part[key] = next[key];
   }
 
   liftLid(eye, lid) { Object.assign(eye, { lid }, eye.study?.folds(lid)); }

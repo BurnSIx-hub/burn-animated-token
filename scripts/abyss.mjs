@@ -90,7 +90,7 @@ vec4 band(vec2 q, float D, float th, float t, float e, out vec4 glow) {
     if (bare > 0.0) {
       orb = eyeball(eye, d, t, e);
       orb *= 1.0 - 0.62 * exp(-max(above - y, 0.0) / 0.13) - 0.22 * exp(-max(y - below, 0.0) / 0.05);
-      orb = lit_(orb, vec3(0.5, 0.42, 0.45) * exp(-pow((y - below - 0.045) / 0.02, 2.0)) * 0.55);
+      orb = lit_(orb, vec3(0.5, 0.42, 0.45) * exp(-squared((y - below - 0.045) / 0.02)) * 0.55);
     }
     // The upper lid slides out from under its fold as it is painted, the skin around turns into that of a shut eye
     if (close > 0.0) {
@@ -100,7 +100,7 @@ vec4 band(vec2 q, float D, float th, float t, float e, out vec4 glow) {
       float reach = min(1.7, 0.148 / h), wide_ = length(vec2(x, 1.15 * y)) / reach, part_ = 1.0 - close;
       shut.rgb = plain(at_(ringMap, DEN[eye] + d + up * (to - y) * h, 0.0));
       shut.a = max(slid, close) * smoothstep(1.0, 0.8, wide_);
-      float rim = exp(-pow((y - above - 0.05) / 0.035, 2.0)), fold = exp(-abs(top - y) / 0.09);
+      float rim = exp(-squared((y - above - 0.05) / 0.035)), fold = exp(-abs(top - y) / 0.09);
       shut.rgb = mix(shut.rgb, vec3(0.6, 0.41, 0.5), 0.55 * rim * slid * smoothstep(0.0, 0.3, part_) * smoothstep(0.0, 0.3, in_));
       shut.rgb *= 1.0 - slid * smoothstep(0.0, 0.25, part_) * (0.55 * fold + 0.45 * exp(-abs(y - above) / 0.015));
     }

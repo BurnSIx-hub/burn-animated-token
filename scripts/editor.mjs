@@ -584,7 +584,7 @@ export class Editor extends ApplicationV2 {
       const step = Math.ceil(strand.length / 40); // a line needs no more points than that
       const kept = strand.filter((_, i) => i % step === 0 || i === strand.length - 1).map((p) => p.map((v) => Math.round(v * 10) / 10));
       Object.assign(this.#eye, { strands: [...this.#eye.strands, kept], study: null });
-    } else if (finger && long(finger) >= 12) {
+    } else if (finger && long(finger) >= 12 && movement.isFinger(finger)) {
       if (!movement.canAddFinger(finger)) return ui.notifications.warn(t("fingersMany", { count: FINGERS }));
       movement.mark();
       movement.addFinger(finger);

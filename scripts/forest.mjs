@@ -163,7 +163,7 @@ vec4 band(vec2 q, float D, float th, float t, float e, out vec4 glow) {
     if (made.a > 0.0) {
       vec3 calm = plain(made), lit = at_(ringMap, p, 0.0).rgb;
       float seat = looped(vec2(fract(th) * 23.0, 4.0), 23.0, 135.0), dozes = 0.13 + 0.1 * sin(TAU * (6.0 * t + 3.0 * seat)); // asleep, the mushrooms still smoulder
-      float power = max(dozes, light * (0.86 + 0.16 * sin(TAU * (13.0 * t + 4.0 * seat)))) + 0.3 * exp(-pow((round_ - (now - 7.7) / 3.5) / 0.07, 2.0)) * step(now, 13.0);
+      float power = max(dozes, light * (0.86 + 0.16 * sin(TAU * (13.0 * t + 4.0 * seat)))) + 0.3 * exp(-squared((round_ - (now - 7.7) / 3.5) / 0.07)) * step(now, 13.0);
       vec3 c = alight(calm * mix(vec3(0.62, 0.68, 0.78), vec3(1.06), full), lit, power);
       c = lit_(c, toned(vec3(0.5, 0.75, 0.95)) * 0.3 * full * exp(-max(off - HANGS.z, 0.0) / 0.11) * (0.25 + dot(calm, vec3(0.333))));
       sum = over(sum, vec4(clamp(c * dark, 0.0, 1.0), 1.0) * made.a);

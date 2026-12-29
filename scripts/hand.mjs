@@ -1,5 +1,5 @@
 /** Finds a finger in the picture by the line drawn along it, and paints what is under the fingers. */
-import { FINGERS, HALF } from "./fingers.mjs";
+import { FINGERS, HALF, colours as shares } from "./fingers.mjs";
 
 const PLACES = 28; // where the width of a finger is measured
 const clamp = (v, a, b) => Math.min(Math.max(v, a), b);
@@ -138,9 +138,9 @@ function blur(from, side, sigma) {
  * @returns {{box: number[], edge: number, map: Uint8ClampedArray}}  Where the map lies in the picture, how thick the outline of a finger is, and the map with premultiplied colours
  */
 export function study(pixels, parts) {
-  const colours = palette(pixels, parts);
+  const colours = palette(pixels, parts), own = shares(parts);
   const fingers = parts.slice(0, FINGERS).map((part) => measure(pixels, part, parts.filter((other) => other !== part), colours)), points = parts.flatMap(({ root, bend, tip }) => [root, bend, tip]);
-  const wide = fingers.reduce((sum, { sides }) => sum + sides[0].reduce((a, b) => a + b) + sides[1].reduce((a, b) => a + b), 0) / PLACES / fingers.length, edge = Math.max(0.6, 0.18 * wide);
+  const wide = fingers.reduce((sum, { sides }) => sum + sides[0].reduce((a, b) => a + b) + sides[1].reduce((a, b) => a + b), 0) / PLACES / fingers.length, edge = clamp(0.18 * wide, 0.6, 100);
   const most = Math.max(...parts.map(length)), [xs, ys] = [0, 1].map((n) => points.map((p) => p[n])), low = [Math.min(...xs), Math.min(...ys)], high = [Math.max(...xs), Math.max(...ys)];
   const side = Math.max(high[0] - low[0], high[1] - low[1]) + 0.9 * most, unit = Math.max(1, side / (HALF - 10)), span = Math.min(HALF - 8, Math.ceil(side / unit)), gap = (HALF - span) >> 1;
   const box = [...[0, 1].map((n) => Math.round((low[n] + high[n]) / 2 - unit * HALF / 2)), Math.round(unit * 1000) / 1000], k = box[2];
@@ -153,7 +153,7 @@ export function study(pixels, parts) {
       if (d < all[near][0]) near = n;
       let depth = 0.9 * edge - d; // its painted outline goes with the finger, but nothing of its neighbours
       all.forEach(([other], m) => { if (m !== n) depth = Math.min(depth, other + 0.2 * edge); });
-      masks[i * 3 + n % 3] = Math.max(masks[i * 3 + n % 3], clamp(0.5 + depth / (6 * edge), 0, 1));
+      masks[i * 3 + own[n]] = Math.max(masks[i * 3 + own[n]], clamp(0.5 + depth / (6 * edge), 0, 1));
     });
     const [d, along] = all[near], next = Math.min(...all.filter((_, n) => n !== near).map(([other]) => other));
     // Nothing at all beside a finger is nothing under it too

@@ -133,7 +133,7 @@ vec4 band(vec2 q, float D, float th, float t, float e, out vec4 glow) {
   float s = stirred(t), ahead = reach(t), place = fract(th + 0.3056 + 0.045) - 0.045, S = fract(th + ahead + 0.3056 + 0.045) - 0.045, along = clamp(S / 0.886, 0.0, 1.0), deep_ = smoothstep(0.878, 0.935, S) * smoothstep(0.985, 0.95, S);
   if (S < 0.4 && place > 0.6) place -= 1.0; // the neck goes on under the ear
   // The sides rise and fall; what is swallowed runs down the neck as a lump
-  float u = bite(t), after = fract(u - 0.34), gulp = smoothstep(0.84, 1.0, u) + 1.0 - smoothstep(0.1, 0.17, u), lump = exp(-pow((along - 0.24 * after) / 0.035, 2.0)) * smoothstep(1.0, 0.6, after);
+  float u = bite(t), after = fract(u - 0.34), gulp = smoothstep(0.84, 1.0, u) + 1.0 - smoothstep(0.1, 0.17, u), lump = exp(-squared((along - 0.24 * after) / 0.035)) * smoothstep(1.0, 0.6, after);
   float swell = 1.0 + 0.05 * smoothstep(0.03, 0.12, S) * smoothstep(0.87, 0.75, S) * sin(TAU * (8.0 * t - 1.3 * along)) + 0.1 * lump * smoothstep(0.02, 0.06, S);
   float hot = mix(heat(along, t, s), heat(0.0, t, s), deep_), fires = mix(blaze(along, s), blaze(0.0, s), deep_);
   glow = vec4(toned(vec3(1.0, 0.42, 0.12)), 1.0) * exp(-max(max(D - 0.78, INNER - D), 0.0) / 0.05) * (0.1 * hot + 0.42 * fires);

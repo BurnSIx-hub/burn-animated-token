@@ -59,7 +59,7 @@ vec4 fans(vec2 v, float t) {
   int low = -1, high = -1;
   for (int n = 0; n < 12; n++) {
     vec2 d = v - FAN[n].xy;
-    if (dot(d, d) > FAN[n].w * FAN[n].w || mod(floor(ringShut / exp2(float(n))), 2.0) > 0.5) continue;
+    if (dot(d, d) > FAN[n].w * FAN[n].w || (int(ringShut) >> n & 1) == 1) continue;
     low = high;
     high = n;
   }
