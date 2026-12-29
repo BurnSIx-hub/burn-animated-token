@@ -3,6 +3,8 @@ import { EFFECTS, KINDS, isEffect, spread } from "./effects.mjs";
 import { GUST, PACKED } from "./art.mjs";
 import { EYES, SHEET, frame } from "./blink.mjs";
 import { LIMBS, PARTS_OF_BODY, isLimb } from "./limbs.mjs";
+import { FINGERS, HALF } from "./fingers.mjs";
+import { joints, length, study as feel } from "./hand.mjs";
 import { newRing } from "./ring.mjs";
 import { Pixels, guess, pack, study } from "./eyes.mjs";
 
@@ -65,6 +67,7 @@ export class Movement {
     this.often = saved?.blink?.rate ?? 1;
     this.gleam = saved?.blink ? saved.blink.gleam ?? 0 : 0.5; // eyes finished earlier stay as they were
     this.ring = saved?.ring ? structuredClone(saved.ring) : null;
+    this.fingers = saved?.fingers ? { intensity: saved.fingers.intensity, speed: saved.fingers.speed, often: saved.fingers.often, parts: structuredClone(saved.fingers.parts), found: null } : null;
     this.guard = this.#blank();
     const one = this.width * this.height * 4, masks = new Uint8Array(one * 3).fill(255); // two of the paint and one of the limbs, as the shader takes them
     this.pixels = [masks.subarray(0, one), masks.subarray(one, one * 2), new Uint8Array(one).fill(255), new Uint8Array(one).fill(255), masks.subarray(one * 2)];
@@ -75,6 +78,17 @@ export class Movement {
     this.sheet = PIXI.BaseTexture.fromBuffer(this.sheets, SHEET * 2, SHEET * EYES,
       { alphaMode: PIXI.ALPHA_MODES.NPM, mipmap: PIXI.MIPMAP_MODES.ON, scaleMode: PIXI.SCALE_MODES.LINEAR });
   }
+
+  /** The map of the fingers, made when it is needed for the first time. */
+  get handMap() {
+    return this.#map ??= PIXI.BaseTexture.fromBuffer(new Uint8Array(HALF * HALF * 8), HALF * 2, HALF,
+      { alphaMode: PIXI.ALPHA_MODES.NPM, mipmap: PIXI.MIPMAP_MODES.ON, scaleMode: PIXI.SCALE_MODES.LINEAR });
+  }
+
+  #map = null;
+  #felt = null; // what is in the map now
+
+  free() { for (const texture of [...this.textures, this.sheet, this.#map]) texture?.destroy(); }
 
   #pixels = null; // the whole picture as numbers, read when the first eye needs it
   #shown = []; // studies of the eyes that are in the texture now
@@ -134,7 +148,7 @@ export class Movement {
   /** Remember how everything was, right before a change. */
   mark() {
     const copy = ({ raw, ...rest }) => ({ ...rest, raw: raw.slice(), dirty: true });
-    this.#past.push({ areas: this.areas.map(copy), effects: this.effects.map(copy), limbs: this.limbs.map(copy), guard: copy(this.guard), breath: structuredClone(this.breath), ring: structuredClone(this.ring),
+    this.#past.push({ areas: this.areas.map(copy), effects: this.effects.map(copy), limbs: this.limbs.map(copy), guard: copy(this.guard), breath: structuredClone(this.breath), ring: structuredClone(this.ring), fingers: this.fingers && { ...this.fingers, parts: structuredClone(this.fingers.parts) },
       eyes: this.eyes.map(({ study, ...eye }) => ({ ...structuredClone(eye), study })), often: this.often, gleam: this.gleam });
     if (this.#past.length > UNDO) this.#past.shift();
     this.changed = true;
@@ -197,6 +211,28 @@ export class Movement {
       if (far(one.inner, two) > far(one.outer, two)) Object.assign(one, { inner: one.outer, outer: one.inner, study: null });
     }
     return eye;
+  }
+
+  /** A new finger from a line drawn from its knuckle to its tip. One drawn over an earlier one takes its place. */
+  addFinger(line) {
+    const { parts } = this.fingers, part = joints(line), old = this.#sameFinger(part);
+    parts.splice(old < 0 ? parts.length : old, 1, part);
+    this.fingers.found = null;
+  }
+
+  canAddFinger(line) { return this.fingers.parts.length < FINGERS || this.#sameFinger(joints(line)) >= 0; }
+
+  #sameFinger(part) {
+    const far = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+    return this.fingers.parts.findIndex(({ root, tip }) => far(tip, part.tip) < 0.09 * length(part) && far(root, part.root) < 0.2 * length(part));
+  }
+
+  newFingers() { return this.fingers ??= { intensity: 1, speed: 1, often: 1, parts: [], found: null }; }
+
+  /** Move a joint of a finger. */
+  moveFinger(part, key, to) {
+    part[key] = dot(to);
+    if (length(part) < 12) part.tip = [part.root[0] + 12, part.root[1]];
   }
 
   liftLid(eye, lid) { Object.assign(eye, { lid }, eye.study?.folds(lid)); }
@@ -263,6 +299,7 @@ export class Movement {
   /** Recalculate what has changed and hand it to the video card. */
   bake() {
     const eyes = this.#look();
+    this.#touch();
     const all = [...this.areas, ...this.effects, ...this.limbs, this.guard];
     if (!all.some((a) => a.dirty)) return eyes;
     for (const area of all) {
@@ -319,6 +356,17 @@ export class Movement {
     return true;
   }
 
+  /** Study the fingers after one of them has changed. */
+  #touch() {
+    const { fingers } = this;
+    if (!fingers?.parts.length) return;
+    fingers.found ??= feel(this.#whole, fingers.parts);
+    if (fingers.found === this.#felt) return;
+    this.handMap.resource.data.set(fingers.found.map);
+    this.handMap.update();
+    this.#felt = fingers.found;
+  }
+
   #pack(channel) {
     const context = sheet(this.width, this.height), image = context.createImageData(this.width, this.height);
     for (let i = 0; i < image.data.length; i++) image.data[i] = i % 4 === 3 ? 255 : channel(i % 4, i >> 2);
@@ -330,7 +378,7 @@ export class Movement {
   toJSON() {
     for (const area of [...this.areas, ...this.effects, ...this.limbs].filter((a) => this.empty(a))) this.remove(area);
     this.bake();
-    const { paint, effects, limbs, blink, ring, ...rest } = this.saved ?? { format: 1, size: this.size, loop: 4 };
+    const { paint, effects, limbs, blink, ring, fingers, ...rest } = this.saved ?? { format: 1, size: this.size, loop: 4 };
     const data = { ...rest, breath: this.breath };
     // Paint that could not be read still works until there is a new one
     if (this.areas.length) data.paint = this.#layers(this.areas.map(({ kind, reach, speed, gust, root, tip, auto }) => ({ kind, reach, speed, gust, root, tip, auto })),
@@ -347,6 +395,7 @@ export class Movement {
     else if (this.lost.has("limbs")) data.limbs = limbs;
     if (this.eyes.length) data.blink = this.#blink();
     if (this.ring) data.ring = this.ring;
+    if (this.fingers?.parts.length) data.fingers = this.#hand();
     return data;
   }
 
@@ -359,6 +408,17 @@ export class Movement {
         ...Object.fromEntries(Object.keys(eye.study.colours).map((key) => [key, round(eye[key])])) })),
       rate: this.often, gleam: this.gleam, layers: { Map: context.canvas.toDataURL("image/png") }
     };
+  }
+
+  #hand() {
+    const { parts, intensity, speed, often, found: { box, edge, map } } = this.fingers, context = sheet(HALF * 2, HALF), image = context.createImageData(HALF * 2, HALF);
+    for (let i = 0; i < map.length; i += 4) { // a file keeps its colours as they are, without the transparency in them
+      const a = map[i + 3];
+      for (let c = 0; c < 3; c++) image.data[i + c] = a ? Math.min(255, Math.round(map[i + c] * 255 / a)) : 0;
+      image.data[i + 3] = a;
+    }
+    context.putImageData(image, 0, 0);
+    return { parts, intensity, speed, often, box, edge, layers: { Map: context.canvas.toDataURL("image/png") } };
   }
 
   /** Six masks as two pictures for the shader and two more, not softened, to go on painting. */

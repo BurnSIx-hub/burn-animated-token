@@ -38,6 +38,14 @@ If you replace the original picture with a new one under the same name and press
 
 The head turns as a whole, so the face does not stretch. Each part moves in its own rhythm, not in step with the breathing. There can be up to three of them, for example the head and two arms.
 
+## Fingers
+
+1. Press **Fingers** and draw a line along each finger, from the knuckle to the tip. Start with the little finger: they tap in the order they are drawn.
+2. If a finger bends in the wrong place, drag the points to the knuckle, the joint in the middle and the tip.
+3. Choose the intensity, the speed and the frequency.
+
+Now and then the fingers drum on what they lie on, then rest. This is how arms crossed on the chest come alive, which are better left alone with **Arm**. There can be up to ten lines.
+
 ## Effects
 
 There are nine kinds: glow, haze, smoke, fire, sparks, shimmer, lightning, bubbles and snow. A token can have up to six effects.
@@ -61,11 +69,15 @@ Effects are drawn in the token's picture, so they do not light up the scene and 
 
 ## Living ring
 
-Press **Ring** and choose the kind: dawn, gemstones, shards, embers, ice, vine, chains, water or a black hole. The ring appears where Foundry has its own and takes its place, the figure stays in front of it. Drag the ring to move it, pull its outer edge to change the size.
+Press **Ring** and choose the kind: dawn, gemstones, shards, embers, ice, vine, chains, water, a black hole, eyes of the abyss, treasure of the sea, a sleeping dragon, bones and souls, stained glass, seraph wings, a rune stone or a moonlit forest. The ring appears where Foundry has its own and takes its place, the figure stays in front of it. Drag the ring to move it, pull its outer edge to change the size.
 
-Another **Color** repaints the sky, the gemstones, the runes, the fire, the ice, the chains, the water or the gas around the black hole. Gold stays gold, and on the vine only the leaves change. The arrow button brings the usual colors back. **Background** sets how dark it is inside the ring.
+Another **Color** repaints the sky, the gemstones, the runes, the fire, the ice, the chains, the water or the gas around the black hole. Gold stays gold, and on the vine only the leaves change. In the painted rings the light changes its color, wood, stone and bone stay as they are. The arrow button brings the usual colors back. **Background** sets how dark it is inside the ring.
 
 If the usual ring is on, the living one flashes along with it, for example at damage or healing. Its settings do not change. Turn the animation off, and it comes back.
+
+A firebird flies in the stained glass, four guardians hold the rune stone, an owl sits on a branch in the moonlit forest. If you do not want them, clear the checkbox, and the ring stays without them.
+
+The pictures for the last eight rings were made with the help of an AI image generator, their movement is the module's own.
 
 ## Wind
 
@@ -83,6 +95,7 @@ The animation can be turned off in the module's settings. Each player decides fo
 
 - The module shifts what is drawn but does not paint what was hidden under a lock. The greater the strength, the more visible the edges.
 - Arms held away from the body move best. Leave crossed arms, hands on the belt and hands at the face unpainted: they would pull the body along.
+- Fingers that lie apart on something plain tap best. A clenched fist has not been checked.
 - With a wide swing small gaps may show under the arm.
 - A fringe over the face and a tail come out worse with the brush than braids and a cape.
 - An effect fades out at the very edge of the picture. If the token is cropped tightly, an aura or smoke will be cut short: leave some empty space around the figure. An arm, a weapon or a hat at the very edge will also be cut off as it moves.

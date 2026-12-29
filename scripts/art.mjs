@@ -1,8 +1,9 @@
 import { VERTEX, PARTS, fragment } from "./shader.mjs";
 import { EFFECTS, sound as soundEffect, tuneEffects } from "./effects.mjs";
 import { blank, frame, gleam, shut, sound as soundBlink, tuneBlink } from "./blink.mjs";
+import { blank as blankFingers, drum, sound as soundFingers, tuneFingers } from "./fingers.mjs";
 import { blank as blankLimbs, sound as soundLimbs, tuneLimbs, turnLimbs } from "./limbs.mjs";
-import { TURN, blank as blankRing, pictures, sound as soundRing, tuneRing, undressed } from "./ring.mjs";
+import { RINGS, TURN, blank as blankRing, cuts, keptShut, pictures, sound as soundRing, tuneRing, undressed } from "./ring.mjs";
 import { cold, frames } from "./fire.mjs";
 import { built } from "./compile.mjs";
 
@@ -47,7 +48,7 @@ export class LiveArt {
     const number = Number.isFinite, point = (p) => Array.isArray(p) && p.length === 2 && p.every(number);
     const { size, loop, breath, paint, drop } = data ?? {}, within = (v, most) => number(v) && v >= 0 && v <= most;
     if (!point(size) || size.some((v) => v < 1 || v > 4096) || !number(loop) || loop <= 0) return false;
-    const own = (part) => ["effects", "blink", "limbs", "ring"].includes(part) && typeof data[part] !== "object"; // not even a list of settings: their own checks leave it out
+    const own = (part) => ["effects", "blink", "limbs", "ring", "fingers"].includes(part) && typeof data[part] !== "object"; // not even a list of settings: their own checks leave it out
     if (!PARTS.every((part) => own(part) || LiveArt.#plain(data[part]))) return false;
     if (drop && !(point(drop.tip) && point(drop.size) && number(drop.fall) && Array.isArray(drop.bend) && drop.bend.length === 3 && drop.bend.every(number))) return false;
     if (!breath || !["rise", "wide", "top", "belt", "cx", "chest"].every((key) => number(breath[key]))) return false;
@@ -65,6 +66,7 @@ export class LiveArt {
   static soundBlink({ blink }) { return soundBlink(blink); }
   static soundRing({ ring }) { return soundRing(ring); }
   static soundLimbs({ limbs }) { return soundLimbs(limbs); }
+  static soundFingers({ fingers }) { return soundFingers(fingers); }
 
   /** Uniforms may only be numbers or lists of them, layers only pictures inside the file itself. */
   static #plain(part) {
@@ -98,8 +100,12 @@ export class LiveArt {
       console.warn(`burn-animated-token | ${url}: the head and the arms are damaged or made in a newer version, they stay still`);
       delete data.limbs;
     }
+    if (!LiveArt.soundFingers(data)) {
+      console.warn(`burn-animated-token | ${url}: the fingers are damaged or made in a newer version, they stay still`);
+      delete data.fingers;
+    }
     // What cannot be shown is left out, and only that: a broken effect must not take the eyes with it
-    const extra = ["blink", "effects", "limbs", "ring"].filter((part) => data[part]);
+    const extra = ["blink", "effects", "limbs", "ring", "fingers"].filter((part) => data[part]);
     let reason;
     for (const without of [[], ...extra.map((part) => [part]), ...extra.length > 1 ? [extra] : []]) {
       try {
@@ -135,7 +141,7 @@ export class LiveArt {
       breath: [0, 0, 0, 1], chest: [0, 0], spread: [1, 1], paintArrow: new Float32Array(20), paintMove: new Float32Array(20),
       paintWind: new Float32Array(20), paintGust: new Float32Array(5),
       fxColour: new Float32Array(EFFECTS * 4), fxMove: new Float32Array(EFFECTS * 4), fxCount: 0,
-      dropA: [0, 0, 1, 1], dropB: [0, 0, 1, 1], dropAlpha: [0, 0], ...blank(), ...blankRing(), ...blankLimbs()
+      dropA: [0, 0, 1, 1], dropB: [0, 0, 1, 1], dropAlpha: [0, 0], ...blank(), ...blankRing(), ...blankLimbs(), ...blankFingers()
     };
     this.tune();
     // Everything a part lists is a uniform named after it: hair.box → hairBox
@@ -151,7 +157,7 @@ export class LiveArt {
     else if (masks.some(Boolean)) waiting.push(stack(masks).then((base) => together(base, masks.length)));
     for (const part of PARTS) {
       // What the window sets is checked and tuned above, a file may not put its own numbers over that
-      if (!["paint", "effects", "blink", "limbs", "ring"].includes(part)) for (const [key, value] of Object.entries(data[part]?.uniforms ?? {})) uniforms[part + key] = value;
+      if (!["paint", "effects", "blink", "limbs", "ring", "fingers"].includes(part)) for (const [key, value] of Object.entries(data[part]?.uniforms ?? {})) uniforms[part + key] = value;
       if (["paint", "limbs"].includes(part)) continue; // theirs are in the masks
       for (const [key, value] of Object.entries(data[part]?.layers ?? {})) {
         waiting.push(unpack(value).then((base) => {
@@ -216,6 +222,7 @@ export class LiveArt {
   }
 
   #eye = 0; // width of the largest eye
+  #hands = []; // numbers of the fingers of each hand
 
   /** Take over the breathing, the eyes, the painted areas and the effects after they change. */
   tune() {
@@ -228,6 +235,7 @@ export class LiveArt {
     tuneBlink(data.blink?.parts ?? [], uniforms);
     tuneRing(data.ring, uniforms);
     tuneLimbs(data.limbs ?? { parts: [] }, uniforms);
+    this.#hands = tuneFingers(data.fingers, uniforms);
     this.#eye = Math.max(0, ...(data.blink?.parts ?? []).map((eye) => frame(eye).w));
     uniforms.paintMove.fill(0);
     for (const [i, { kind, reach, gust = GUST, root, tip }] of (data.paint?.parts ?? []).entries()) {
@@ -245,9 +253,9 @@ export class LiveArt {
    * @param {number} seconds
    * @param {{x: number, y: number, scale: number}} [view]  Where the picture is on the screen
    * @param {{seen?: number, shut?: number|null, calm?: boolean, flash?: number[]|null}} [how]  `seen` is the longest side of the token in screen pixels,
-   *   `shut` closes the eyes this far instead of blinking, `calm` holds everything else still, `flash` is the colour and strength of a flash of the ring
+   *   `drums` makes the fingers tap without rests, `shut` closes the eyes this far instead of blinking, `calm` holds everything else still, the drumming aside, `flash` is the colour and strength of a flash of the ring
    */
-  draw(target, image, seconds, view, { seen, shut: closed = null, calm = false, flash = null } = {}) {
+  draw(target, image, seconds, view, { seen, shut: closed = null, calm = false, flash = null, drums = false } = {}) {
     const { uniforms, data, renderer } = this, t = (seconds / data.loop) % 1;
     const wide = target ? target.baseTexture.realWidth : data.size[0] * view.scale * renderer.resolution;
     uniforms.image = image;
@@ -268,15 +276,17 @@ export class LiveArt {
     if (data.ring) {
       uniforms.ringPlace[3] = seconds * data.ring.speed / TURN % 1;
       uniforms.ringFlash = flash ?? [0, 0, 0, 0];
+      if (RINGS[data.ring.kind].uneven) this.#cover(image);
     }
     if (data.limbs) turnLimbs(data.limbs.parts, seconds, uniforms);
+    if (data.fingers) drum(seconds, data.fingers, this.#hands, uniforms, drums);
     if (data.drop) this.#drip(t);
     if (data.blink) {
       uniforms.blinkSeen = (seen ?? wide / data.size[0] * Math.max(...data.size)) / Math.max(...data.size);
       uniforms.blinkGleam = gleam(seconds, data.blink);
       uniforms.blinkShut = closed ?? shut(seconds, data.blink, uniforms.blinkSeen * this.#eye);
     }
-    const moving = calm ? this.#hold() : null;
+    const moving = calm ? this.#hold(drums) : null;
     if (target) this.quad.scale.set(target.width / data.size[0], target.height / data.size[1]);
     else {
       this.quad.scale.set(view.scale);
@@ -287,11 +297,29 @@ export class LiveArt {
   }
 
   /** Nothing sways or breathes in this one picture. @returns {object} What to put back after it is drawn */
-  #hold() {
+  #hold(drums) {
     const { uniforms } = this, still = { inhale: 0, paintMove: new Float32Array(20), hairAmp: [0, 0], fringeAmp: 0, tailAmp: 0, capeAmp: 0, limbsTurn: new Float32Array(uniforms.limbsTurn.length) };
+    if (!drums) still.fingersLift = 0;
     const moving = Object.fromEntries(Object.keys(still).filter((key) => key in uniforms).map((key) => [key, uniforms[key]]));
     for (const key of Object.keys(moving)) uniforms[key] = still[key];
     return moving;
+  }
+
+  #covered = {};
+
+  /** Find where the ring goes over the figure: once, and again when the picture or the place of the ring changes. */
+  #cover(image) {
+    const { ring, size } = this.data, was = this.#covered, now = { image: image.baseTexture, art: this.uniforms.ringArt.baseTexture, x: ring.at[0], y: ring.at[1], size: ring.size };
+    if (Object.keys(now).every((key) => was[key] === now[key])) return;
+    this.#covered = now;
+    this.uniforms.ringCut.fill(0);
+    this.uniforms.ringShut = 0;
+    const source = image.baseTexture.resource?.source, art = now.art.resource?.source;
+    if (source && art) try {
+      this.uniforms.ringCut.set(cuts(source, size, ring, art));
+      this.uniforms.ringShut = keptShut(ring, this.uniforms.ringCut);
+    }
+    catch (error) { console.warn("burn-animated-token | The ring stays behind the figure:", error.message); } // a picture of another site may not be read
   }
 
   /** The drop grows on the tip, stretches, falls and fades while the next one gathers. */

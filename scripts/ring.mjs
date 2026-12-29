@@ -1,12 +1,22 @@
 /** A living ring behind the token, drawn in place of the one Foundry has. */
 
+import { ABYSS } from "./abyss.mjs";
 import { BANDS } from "./bands.mjs";
+import { BONES } from "./bones.mjs";
+import { CORAL, FANS } from "./coral.mjs";
+import { DRAGON } from "./dragon.mjs";
+import { GLASS } from "./glass.mjs";
+import { FOREST } from "./forest.mjs";
+import { RUNES } from "./runes.mjs";
+import { WINGS } from "./wings.mjs";
 
 export const TURN = 48; // seconds a ring of ordinary speed takes to come back to where it began
 const OUTER = 0.8, INNER = 0.655; // edges of the ring, shares of half the frame of a token
 const SPAN = 0.9, TEXELS = 1536; // half of what its picture shows, and how many pixels wide that is
 
-/** `colour` is only shown to the user: until they pick one, a ring has several of its own. What is `drawn` has no picture of its own. */
+/** `colour` is only shown to the user: until they pick one, a ring has several of its own. What is `drawn` has no picture of its own.
+ * An `uneven` one reaches farther in than the ring of Foundry, by which tokens are cut. A `tall` one has large things there, which must not be chipped beside an arm.
+ * A `guest` lives on the ring only while the user wants it: the setting has the same name, and without one it is there. */
 export const RINGS = {
   dawn: { colour: "#f08c78", icon: "fa-sun" },
   gems: { colour: "#8a7be0", icon: "fa-gem" },
@@ -16,7 +26,15 @@ export const RINGS = {
   vine: { colour: "#7fae4a", icon: "fa-leaf", map: true },
   chains: { colour: "#a9b0ba", icon: "fa-link", map: true },
   water: { colour: "#4fc3d4", icon: "fa-water", drawn: true },
-  hole: { colour: "#ff9d4a", icon: "fa-circle-notch", drawn: true, map: true }
+  hole: { colour: "#ff9d4a", icon: "fa-circle-notch", drawn: true, map: true },
+  abyss: { colour: "#7d62b8", icon: "fa-eye", map: true, uneven: true },
+  coral: { colour: "#ff7f5c", icon: "fa-fish", map: true, uneven: true },
+  dragon: { colour: "#ff8a2a", icon: "fa-dragon", map: true, uneven: true },
+  bones: { colour: "#5fe0a0", icon: "fa-skull", map: true, uneven: true, tall: true },
+  glass: { colour: "#5a7fe0", icon: "fa-church", map: true, uneven: true, guest: "bird" },
+  wings: { colour: "#ffd98a", icon: "fa-feather", map: true, uneven: true },
+  runes: { colour: "#2fd6e0", icon: "fa-monument", map: true, uneven: true, guest: "guards" },
+  forest: { colour: "#8fd6ff", icon: "fa-moon", map: true, uneven: true, guest: "owl" }
 };
 
 const loading = {};
@@ -42,15 +60,19 @@ export const newRing = ([width, height], scale) => ({
 });
 
 export const ringColour = ({ kind, colour }) => colour ?? RINGS[kind].colour;
+/** Whether the ring has its guest, null if it never has one. */
+export const guestOf = (ring) => RINGS[ring.kind].guest ? ring[RINGS[ring.kind].guest] !== false : null;
 export const edges = ({ size }) => [INNER * size, OUTER * size];
 export const isRing = (ring) => typeof ring?.kind === "string" && Object.hasOwn(RINGS, ring.kind);
 
 const within = (value, least, most) => Number.isFinite(value) && value >= least && value <= most;
 /** Whether the ring of a .live.json file makes sense: anyone may have edited it. */
 export const sound = (ring) => ring == null || (isRing(ring) && within(ring.speed, 0, 100) && within(ring.back, 0, 1) && within(ring.size, 1, 8192)
-  && Array.isArray(ring.at) && ring.at.length === 2 && ring.at.every((v) => within(v, -8192, 8192)) && (ring.colour == null || (typeof ring.colour === "string" && /^#[0-9a-f]{6}$/i.test(ring.colour))));
+  && Array.isArray(ring.at) && ring.at.length === 2 && ring.at.every((v) => within(v, -8192, 8192)) && (ring.colour == null || (typeof ring.colour === "string" && /^#[0-9a-f]{6}$/i.test(ring.colour)))
+  && ["bird", "guards", "owl"].every((guest) => ring[guest] == null || typeof ring[guest] === "boolean"));
 
-export const blank = () => ({ ringPlace: [-9, -9, 1, 0], ringTone: [1, 1, 1, 0], ringBack: 0, ringFlash: [0, 0, 0, 0] });
+const TURNS = 256, ROWS = 24, NEAR = 0.54, STEP = 0.007; // the places where the figure is cut: angles, distances from the middle
+export const blank = () => ({ ringPlace: [-9, -9, 1, 0], ringTone: [1, 1, 1, 0], ringBack: 0, ringGuest: 1, ringFlash: [0, 0, 0, 0], ringCut: new Float32Array(TURNS), ringShut: 0 });
 
 /** What the shader needs to know about the ring. The time is added when a frame is drawn. */
 export function tuneRing(ring, uniforms) {
@@ -59,6 +81,113 @@ export function tuneRing(ring, uniforms) {
   uniforms.ringPlace = [...ring.at, ring.size, uniforms.ringPlace[3]];
   uniforms.ringTone = [(n >> 16) / 255, (n >> 8 & 255) / 255, (n & 255) / 255, ring.colour ? 1 : 0];
   uniforms.ringBack = ring.back;
+  uniforms.ringGuest = guestOf(ring) === false ? 0 : 1;
+}
+
+/** Reads a picture at an angle and a distance from the middle of the ring: whether there is something. Sizes are shares of half the frame. */
+function looking(source, wide, tall, x, y) {
+  const half = 512, side = half * 1.5, middle = side / 2, pen = new OffscreenCanvas(side, side).getContext("2d", { willReadFrequently: true });
+  pen.drawImage(source, middle - x * half, middle - y * half, wide * half, tall * half);
+  const { data } = pen.getImageData(0, 0, side, side);
+  return (turn, r) => {
+    const a = turn / TURNS * 2 * Math.PI;
+    return data[(Math.floor(middle + Math.sin(a) * r * half) * side + Math.floor(middle + Math.cos(a) * r * half)) * 4 + 3] > 127;
+  };
+}
+/**
+ * A figure is cut along a circle under the ring of Foundry. An uneven ring reaches inside that circle and must lie over the cut,
+ * while arms, tails and weapons that go on beyond the ring stay in front of it.
+ * @param {CanvasImageSource} source  The figure
+ * @param {CanvasImageSource} art     The ring
+ * @returns {Float32Array}  For every angle, a bit for each distance: here the ring is in front
+ */
+export function cuts(source, [width, height], { kind, at, size }, art) {
+  const { tall } = RINGS[kind];
+  const found = new Float32Array(TURNS), solid = looking(source, width / size, height / size, at[0] / size, at[1] / size), covered = looking(art, 2 * SPAN, 2 * SPAN, SPAN, SPAN);
+  const last = NEAR + STEP * (ROWS - 1), all = [...Array(TURNS).keys()], beyond = all.map((n) => solid(n, last)), round = (n) => (n + TURNS) % TURNS;
+  // A cut goes exactly round the middle, the edge of a sleeve never does for long. A narrow one, across a paw, has to be more exact
+  const FINE = 4, many = TURNS * FINE, ends = Array.from({ length: many }, (_, n) => {
+    let r = INNER - 0.012;
+    if (!solid(n / FINE, r)) return 0;
+    while (r < last && solid(n / FINE, r)) r += 0.003;
+    for (r -= 0.0025; r < last && solid(n / FINE, r);) r += 0.0005;
+    return r < last ? r : 0;
+  });
+  const alike = (r) => ends.reduce((sum, end) => sum + (Math.abs(end - r) < 0.0025), 0), tried = new Set(ends.filter(Boolean).map((r) => Math.round(r * 1000)));
+  let circle = 1, most = 0;
+  for (const r of tried) if (alike(r / 1000) > most) most = alike(circle = r / 1000);
+  const front = all.map(() => false), hem = all.map(() => false);
+  if (most > 9 * FINE) for (const [far, long] of [[0.0045, 5 * FINE], [0.0025, 3 * FINE]]) {
+    const cut = ends.map((r) => Math.abs(r - circle) < far);
+    for (let n = 0; n < many; n++) {
+      if (!cut[n] || cut[(n + many - 1) % many]) continue;
+      let size = 1;
+      while (size < many && cut[(n + size) % many]) size++;
+      if (size >= long) for (let k = 0; k < size; k++) front[Math.floor((n + k) / FINE) % TURNS] = hem[Math.floor((n + k) / FINE) % TURNS] = true;
+    }
+  }
+  // Arms hang down, so what has the cut hem straight below it is no arm yet
+  const hanging = (n, r) => {
+    const x = Math.cos(n / TURNS * 2 * Math.PI) * r;
+    for (let y = Math.sin(n / TURNS * 2 * Math.PI) * r, k = 0; k < 24; k++, y += 0.005) {
+      const turn = round(Math.atan2(y, x) / 2 / Math.PI * TURNS), far = Math.hypot(x, y);
+      if (far > circle - 0.006) return y > 0 && hem[Math.floor(turn) % TURNS];
+      if (!solid(turn, far)) return false;
+    }
+    return false;
+  };
+  const cells = all.map((n) => Array.from({ length: ROWS }, (_, row) => {
+    const r = NEAR + STEP * row;
+    if (!solid(n, r) || tall && hanging(n, r)) return false;
+    const reach = Math.ceil((last - r) * (tall && hem[n] ? 0.1 : 1.2) / last * TURNS / 2 / Math.PI); // slanted arms too, but a hem beside an arm is no part of it
+    for (let off = -reach; off <= reach; off++) {
+      if (!beyond[round(n + off)]) continue;
+      let clear = true;
+      for (let k = 1; k < 8 && clear; k++) clear = solid(n + off * k / 8, r + (last - r) * k / 8);
+      if (clear) return true;
+    }
+    return false;
+  }));
+  // From the ends of the cut the ring stays in front along the edge of the figure until they part or an arm goes out over it
+  const apart = (n) => {
+    let edge = last, inner = 0.5;
+    while (edge > 0.5 && !solid(n, edge)) edge -= 0.004;
+    while (inner < last && !covered(n, inner)) inner += 0.004;
+    return edge < inner - 0.012; // the ring stirs a little
+  };
+  for (const way of [-1, 1]) for (const n of all) {
+    if (!front[n] || front[round(n + way)]) continue;
+    for (let k = 1; k < TURNS / 4; k++) {
+      const next = round(n + way * k);
+      if (front[next] || beyond[next] || apart(next)) break;
+      front[next] = true;
+    }
+  }
+  for (const n of all) {
+    let bits = 0;
+    if ([-2, -1, 0, 1, 2].some((off) => front[round(n + off)])) for (let row = 0; row < ROWS; row++) {
+      let free = true;
+      for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) free &&= !cells[round(n + a)][row + b];
+      if (free) bits += 2 ** row;
+    }
+    found[n] = bits;
+  }
+  return found;
+}
+
+/** Barnacles whose fan an arm or a hem would cut in two stay closed. @param {Float32Array} found  What `cuts` has found. @returns {number}  A bit for each */
+export function keptShut({ kind }, found) {
+  if (kind !== "coral") return 0;
+  return FANS.reduce((bits, [x, y, way, reach], n) => {
+    const seen = new Set();
+    for (const far of [0.3, 0.6, 0.9]) for (const off of [-1, -0.5, 0, 0.5, 1]) {
+      const px = x + Math.cos(way + off) * reach * far, py = y + Math.sin(way + off) * reach * far, r = Math.hypot(px, py);
+      if (r > 0.69) continue;
+      const turn = (Math.round(Math.atan2(py, px) / 2 / Math.PI * TURNS) + TURNS) % TURNS, row = Math.max(Math.round((r - NEAR) / STEP), 0);
+      seen.add(Math.floor(found[turn] / 2 ** row) % 2);
+    }
+    return bits + (seen.size > 1 ? 2 ** n : 0);
+  }, 0);
 }
 
 /** Only the ring in use is compiled in. */
@@ -70,6 +199,7 @@ export const GLSL = `
 uniform vec4 ringPlace; // centre, half of the frame, share of the turn
 uniform vec4 ringTone; // colour, 1 if the user has picked it
 uniform float ringBack;
+uniform float ringGuest; // 0 when the user does not want what lives on the ring
 uniform vec4 ringFlash; // colour the ring flashes with, how strongly
 uniform sampler2D ringArt, ringMap;
 const float TAU = 6.2831853, INNER = ${INNER}, OUTER = ${OUTER}, MIDDLE = 0.5 * (INNER + OUTER);
@@ -125,6 +255,14 @@ float melt(vec2 q, float t, float size, float turns, float salt) {
   return 0.6 * licks(h + 0.8 * round_, vec2(4096.0), salt) + 0.4 * licks(vec2(g.y, g.x) * 1.9 - round_, vec2(4096.0), salt);
 }
 
+${ABYSS}
+${CORAL}
+${DRAGON}
+${BONES}
+${GLASS}
+${WINGS}
+${RUNES}
+${FOREST}
 #ifdef RING_DAWN
 const vec3 SKY0 = vec3(0.02, 0.025, 0.07), SKY1 = vec3(0.3, 0.17, 0.33);
 vec3 dawn(float w) {
@@ -350,7 +488,34 @@ ${BANDS}
 #ifndef FLOOR
 #define FLOOR (INNER + 0.02) // where the background ends: under the ring
 #endif
-vec4 ring(vec2 p) {
+#ifdef COVER
+uniform vec4 ringCut[${TURNS / 4}];
+float cut_(int turn_, int row) {
+  int n = turn_ & ${TURNS - 1};
+  return mod(floor(ringCut[n >> 2][n & 3] / exp2(float(row))), 2.0);
+}
+/** Whether the ring lies over the figure here. */
+float covers(vec2 p) {
+  vec2 q = (p + 0.5 - ringPlace.xy) / ringPlace.z;
+  vec2 g = vec2(atan(q.y, q.x) / TAU * ${TURNS}.0, (length(q) - ${NEAR}) / ${STEP}), f = fract(g);
+#ifdef FARTHER
+  float ends = smoothstep(-FARTHER, 1.0 - FARTHER, g.y); // something thin reaches in still farther
+  g.y = max(g.y, 0.0);
+  f.y = g.y > 0.0 ? f.y : 0.0;
+#else
+  const float ends = 1.0;
+#endif
+  if (g.y < 0.0 || g.y > ${ROWS - 1}.0) return 0.0;
+  ivec2 i = ivec2(floor(g));
+  int up = min(i.y + 1, ${ROWS - 1});
+  return ends * smoothstep(0.3, 0.7, mix(mix(cut_(i.x, i.y), cut_(i.x + 1, i.y), f.x), mix(cut_(i.x, up), cut_(i.x + 1, up), f.x), f.y));
+}
+/** Its shadow on the figure. */
+float shade_(vec2 p) { return 0.5 * at_(ringArt, (p + 0.5 - ringPlace.xy) / ringPlace.z - vec2(0.006, 0.009), 3.0).a; }
+#endif
+/** The ring itself and what lies behind it. */
+vec4 ring(vec2 p, out vec4 front) {
+  front = vec4(0.0);
   vec2 q = (p + 0.5 - ringPlace.xy) / ringPlace.z;
   float D = length(q), e = max(0.7 * exp2(level) / ringPlace.z, 0.0012);
   if (D > REACH) return vec4(0.0);
@@ -360,7 +525,8 @@ vec4 ring(vec2 p) {
   if (D < 0.5) return back;
 #endif
   back = over(back, vec4(0.0, 0.0, 0.0, 0.42 * at_(ringArt, q - vec2(0.009, 0.013), 3.0).a * smoothstep(0.58, 0.63, D) * SHADE));
-  vec4 glow, front = band(q, D, atan(q.y, q.x) / TAU, ringPlace.w, e, glow);
+  vec4 glow;
+  front = band(q, D, atan(q.y, q.x) / TAU, ringPlace.w, e, glow);
   if (REACH > 1.0) { // the picture of the token may end sooner
     vec2 rest = min(p, size - p) / ringPlace.z;
     float near = smoothstep(0.0, 0.08, min(rest.x, rest.y));
@@ -371,7 +537,7 @@ vec4 ring(vec2 p) {
     front.rgb = mix(front.rgb, ringFlash.rgb * (0.45 * front.a + 0.9 * dot(front.rgb, vec3(0.3, 0.59, 0.11))), ringFlash.a);
     glow.rgb = mix(glow.rgb, ringFlash.rgb * glow.a, ringFlash.a);
   }
-  return over(front, over(glow * smoothstep(REACH, REACH - 0.1, D), back));
+  return over(glow * smoothstep(REACH, REACH - 0.1, D), back);
 }
 #endif
 `;

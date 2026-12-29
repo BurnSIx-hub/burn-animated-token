@@ -46,7 +46,7 @@ export function tuneBlink(parts, uniforms) {
 }
 
 /** The same number for the same question, from 0 to 1. */
-function chance(...of) {
+export function chance(...of) {
   let hash = 0x811c9dc5;
   for (const n of of) for (let v = Math.round(n * 8) | 0, i = 0; i < 4; i++) hash = Math.imul(hash ^ (v >> (i * 8) & 255), 0x01000193);
   hash = Math.imul(hash ^ (hash >>> 15), 0x2c1b3c6d);

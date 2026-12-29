@@ -1,6 +1,7 @@
 import { DICE, GLSL as EFFECTS, defines } from "./effects.mjs";
 import { GLSL as BLINK } from "./blink.mjs";
 import { GLSL as LIMBS } from "./limbs.mjs";
+import { GLSL as FINGERS } from "./fingers.mjs";
 import { GLSL as RING, defines as definesRing } from "./ring.mjs";
 
 /** Builds the shader of a live token. Only the parts the character has are compiled in. */
@@ -229,6 +230,9 @@ void main() {
 #endif
   vec2 from = p - sway(p);
   color = cape(from);
+#ifdef FINGERS
+  color = fingers(color, from);
+#endif
 #ifdef LIMBS
   color *= shown;
 #endif
@@ -236,15 +240,21 @@ void main() {
   color = effects(color, p, from);
 #endif
 #ifdef RING
-  color = min(color + ring(place) * (1.0 - color.a), 1.0);
+  vec4 front, back = ring(place, front);
+#ifdef COVER
+  float covered = covers(place);
+  color.rgb *= 1.0 - covered * shade_(place);
+  color = color * (1.0 - covered * front.a) + covered * front;
+#endif
+  color = min(color + over(front, back) * (1.0 - color.a), 1.0);
 #endif
 }`;
 
-export const PARTS = ["patch", "hair", "fringe", "blink", "tail", "drop", "cape", "paint", "effects", "held", "limbs", "ring"];
+export const PARTS = ["patch", "hair", "fringe", "blink", "tail", "drop", "cape", "paint", "effects", "held", "limbs", "ring", "fingers"];
 
 /** @param {object} data  The contents of a .live.json file */
 export const fragment = (data) => `#version 300 es
 ${PARTS.filter((part) => data[part]).map((part) => `#define ${part.toUpperCase()}`).join("\n")}
 ${definesRing(data.ring)}
 ${defines(data.effects?.kinds ?? data.effects?.parts.map((part) => part.kind) ?? [])}
-${HEAD}${DICE}${HAIR}${BLINK}${EFFECTS}${RING}${LIMBS}${REST}`;
+${HEAD}${DICE}${HAIR}${BLINK}${EFFECTS}${RING}${LIMBS}${FINGERS}${REST}`;
