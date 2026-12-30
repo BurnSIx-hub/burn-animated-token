@@ -1,5 +1,5 @@
 import { Editor } from "./editor.mjs";
-import { FIELDS, VIDEO, follow, followBack, inferred, look } from "./figures.mjs";
+import { FIELDS, VIDEO, bare, follow, followBack, inferred, look } from "./figures.mjs";
 import { exists, plain } from "./files.mjs";
 
 const fieldOf = (app, name) => app.element?.querySelector(`[name="${name}"]`);
@@ -10,14 +10,18 @@ async function current(document) {
   return document.collection?.has(document.id) ? document : null;
 }
 
-/** Shows the new picture in the settings that are open. They are not redrawn: something else in them may not be saved yet. */
-function show(uuid, prototype, changes) {
+/**
+ * Shows the new picture in the settings that are open. They are not redrawn: something else in them may not be saved yet.
+ * @param {string[]} [pictures]  Only these give way to it: the user may have just picked another one there
+ */
+function show(uuid, prototype, changes, pictures) {
+  const known = pictures && new Set(["", ...pictures.filter(Boolean).map(bare)]);
   for (const app of foundry.applications.instances.values()) {
     const shown = prototype ? app.options.prototype?.parent : app.options.prototype ? null : app.document;
     if (shown?.uuid !== uuid) continue;
     for (const [name, src] of Object.entries(changes)) {
       const input = fieldOf(app, name);
-      if (!input) continue;
+      if (!input || (known && !known.has(bare(input.value)))) continue;
       input.value = src;
       input.dispatchEvent(new Event("change", { bubbles: true }));
     }
@@ -30,7 +34,7 @@ async function bringScene(scene, actor, pictures, live, which) {
   const { updates, others } = follow(mine, pictures, live);
   if (updates.length) {
     await scene.updateEmbeddedDocuments("Token", updates, { render: false });
-    for (const { _id, ...changes } of updates) show(scene.tokens.get(_id)?.uuid, false, changes);
+    for (const { _id, ...changes } of updates) show(scene.tokens.get(_id)?.uuid, false, changes, pictures);
   }
   return others;
 }
@@ -42,10 +46,13 @@ async function bringLinked(actor, pictures, live) {
   }
 }
 
-/** After the prototype: the tokens of this actor on the scene that is open now, and the character on the other ones. */
-async function bringAlong(actor, pictures, live) {
+/**
+ * After the prototype: the tokens of this actor on the scene that is open now, and the character on the other ones.
+ * @param {string} before  What the prototype looked like: if it has been given a new picture, its tokens before the user's eyes take it too
+ */
+async function bringAlong(actor, pictures, live, before) {
   if (actor.pack || actor.isToken) return;
-  const others = canvas.scene ? await bringScene(canvas.scene, actor, pictures, live, () => true) : [];
+  const others = canvas.scene ? await bringScene(canvas.scene, actor, [...pictures, before], live, () => true) : [];
   await bringLinked(actor, pictures, live);
   if (others.length) ui.notifications.info(game.i18n.format("BLT.Editor.otherLook", { name: actor.name }));
 }
@@ -57,7 +64,7 @@ async function bringBack(token, pictures, live) {
   const changes = actor.canUserModify(game.user, "update") ? followBack(actor.prototypeToken, pictures, live) : null;
   if (changes) {
     await actor.prototypeToken.update(changes, { render: false });
-    show(actor.uuid, true, changes);
+    show(actor.uuid, true, changes, pictures);
   }
   if (token.actorLink) await bringLinked(actor, pictures, live);
 }
@@ -82,18 +89,18 @@ export function addButton(app, form, refresh) {
     const names = FIELDS.filter((name) => value(name) === src);
     if (missing || !names.length) names.push("ring.subject.texture"); // Foundry looked for the subject itself
     const { prototype } = app.options, owner = prototype ? prototype.parent : app.document;
-    const token = prototype ? prototype.parent.prototypeToken : app.document, scale = ring ? token.ring.subject.scale : Math.abs(token.texture.scaleX);
+    const token = prototype ? prototype.parent.prototypeToken : app.document, scale = ring ? token.ring.subject.scale : Math.abs(token.texture.scaleX), before = look(token._source);
     Editor.open(src, scale, async (live, from) => {
       const now = await current(owner);
       if (!now) {
         ui.notifications.warn(game.i18n.format("BLT.Editor.noToken", { src: plain(live) }));
         return false;
       }
-      const changes = Object.fromEntries(names.map((name) => [name, live])), before = look((prototype ? now.prototypeToken : now)._source);
+      const changes = Object.fromEntries(names.map((name) => [name, live]));
       // Without redrawing the window: the user may have changed something else in it and not saved yet
       await (prototype ? now.prototypeToken : now).update(changes, { render: false });
       show(owner.uuid, !!prototype, changes); // it may have been closed and opened again
-      await (prototype ? bringAlong : bringBack)(now, [src, before, from], live).catch((error) => console.warn("burn-animated-token | The other tokens of this character stay as they were:", error)); // this one is saved already
+      await (prototype ? bringAlong : bringBack)(now, [src, from, missing && found], live, before).catch((error) => console.warn("burn-animated-token | The other tokens of this character stay as they were:", error)); // this one is saved already
       refresh(live);
     });
   });

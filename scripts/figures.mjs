@@ -3,7 +3,7 @@ import { LIVE, plain } from "./files.mjs";
 export const VIDEO = /\.(webm|mp4|m4v|ogv)$/i;
 export const FIELDS = ["texture.src", "ring.subject.texture"];
 
-const bare = (src) => plain((src ?? "").split("?")[0]);
+export const bare = (src) => plain((src ?? "").split("?")[0]);
 
 /** The picture inside the ring when its field is empty, the way Foundry looks for it. */
 export function inferred(src) {
@@ -20,7 +20,7 @@ export function look({ texture, ring }) {
  * Tokens already placed on a scene do not follow the prototype, so they are brought to life together with it.
  * Those that were given another picture on purpose keep it.
  * @param {TokenDocument[]} tokens  Tokens of one actor
- * @param {string[]} pictures       What the prototype looked like before, in any of its forms
+ * @param {string[]} pictures       What the character looked like before, in any of its forms
  * @param {string} live             The live picture
  * @returns {{updates: object[], others: TokenDocument[]}}  `others` have a still picture that is not the prototype's
  */

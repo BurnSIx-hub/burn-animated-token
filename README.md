@@ -28,7 +28,7 @@ Two files appear next to the picture: `Name.live.webp` (the picture) and `Name.l
 
 The button is shown to those who are allowed to upload and browse files. To change the movement, press **Bring to Life** again.
 
-A character comes to life everywhere at once. Bring its token on a scene to life, and the prototype comes to life too, so the next token you place already moves. Bring the prototype to life, and so do the tokens of that character on the open scene. Tokens linked to the actor's data come to life on the other scenes as well. All this works for the same picture only. A token with another picture stays as it was: press **Bring to Life** in its own settings.
+A character comes to life everywhere at once. Bring its token on a scene to life, and the prototype comes to life too, so the next token you place already moves. Bring the prototype to life, and so do the tokens of that character on the open scene. Tokens linked to the actor's data come to life on the other scenes as well. All this works for the same picture only. If you give the prototype a new picture, its tokens on the open scene take it too. A token with another picture stays as it was: press **Bring to Life** in its own settings.
 
 If you replace the original picture with a new one under the same name and press **Bring to Life** again, the module takes the new picture and keeps the paint. The live copy is saved under a numbered name, for example `Name-2.live.webp`.
 

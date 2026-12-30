@@ -81,7 +81,7 @@ export const sound = (ring) => ring == null || (isRing(ring) && within(ring.spee
   && (ring.view == null || typeof ring.view === "boolean") && Object.values(RINGS).every(({ guest }) => ring[guest] == null || typeof ring[guest] === "boolean"));
 
 const TURNS = 256, ROWS = 24, NEAR = 0.54, STEP = 0.007; // the places where the figure is cut: angles, distances from the middle
-export const blank = () => ({ ringPlace: [-9, -9, 1, 0], ringTone: [1, 1, 1, 0], ringBack: 0, ringGuest: 1, ringView: 1, ringFlash: [0, 0, 0, 0], ringCut: new Float32Array(TURNS), ringShut: 0 });
+export const blank = () => ({ ringPlace: [-9, -9, 1, 0], ringTone: [1, 1, 1, 0], ringBack: 0, ringGuest: 1, ringView: 0, ringFlash: [0, 0, 0, 0], ringCut: new Float32Array(TURNS), ringShut: 0 });
 
 /** What the shader needs to know about the ring. The time is added when a frame is drawn. */
 export function tuneRing(ring, uniforms) {
@@ -90,8 +90,10 @@ export function tuneRing(ring, uniforms) {
   uniforms.ringPlace = [...ring.at, ring.size, uniforms.ringPlace[3]];
   uniforms.ringTone = [(n >> 16) / 255, (n >> 8 & 255) / 255, (n & 255) / 255, ring.colour ? 1 : 0];
   uniforms.ringBack = ring.back;
-  uniforms.ringGuest = guestOf(ring) === false ? 0 : 1;
-  uniforms.ringView = viewOf(ring) === false ? 0 : 1;
+  // A ring without them leaves these alone: until its shader is ready, the ring before it is still drawn
+  const guest = guestOf(ring), view = viewOf(ring);
+  if (guest !== null) uniforms.ringGuest = guest ? 1 : 0;
+  if (view !== null) uniforms.ringView = view ? 1 : 0;
 }
 
 /** Reads a picture at an angle and a distance from the middle of the ring: whether there is something. Sizes are shares of half the frame. */
@@ -160,7 +162,7 @@ export function cuts(source, [width, height], { kind, at, size }, art) {
   }));
   // From the ends of the cut the ring stays in front along the edge of the figure until they part or an arm goes out over it
   const apart = (n) => {
-    let edge = last, inner = 0.5;
+    let edge = last, inner = kind === "masks" ? NEAR : 0.5; // in the middle of that picture lie the parts of the masks
     while (edge > 0.5 && !solid(n, edge)) edge -= 0.004;
     while (inner < last && !covered(n, inner)) inner += 0.004;
     return edge < inner - 0.012; // the ring stirs a little
