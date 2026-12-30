@@ -1,8 +1,6 @@
 import { Editor } from "./editor.mjs";
+import { FIELDS, VIDEO, follow, followBack, inferred, look } from "./figures.mjs";
 import { exists, plain } from "./files.mjs";
-
-const VIDEO = /\.(webm|mp4|m4v|ogv)$/i;
-const FIELDS = ["texture.src", "ring.subject.texture"];
 
 const fieldOf = (app, name) => app.element?.querySelector(`[name="${name}"]`);
 
@@ -12,10 +10,56 @@ async function current(document) {
   return document.collection?.has(document.id) ? document : null;
 }
 
-/** The picture inside the ring when its field is empty, the way Foundry looks for it. */
-function inferred(src) {
-  const found = Object.entries(CONFIG.Token.ring.subjectPaths).find(([prefix]) => src?.startsWith(prefix));
-  return found ? src.replace(...found) : null;
+/** Shows the new picture in the settings that are open. They are not redrawn: something else in them may not be saved yet. */
+function show(uuid, prototype, changes) {
+  for (const app of foundry.applications.instances.values()) {
+    const shown = prototype ? app.options.prototype?.parent : app.options.prototype ? null : app.document;
+    if (shown?.uuid !== uuid) continue;
+    for (const [name, src] of Object.entries(changes)) {
+      const input = fieldOf(app, name);
+      if (!input) continue;
+      input.value = src;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+  }
+}
+
+/** Tokens of this actor on one scene. @returns {Promise<TokenDocument[]>}  Those with another still picture */
+async function bringScene(scene, actor, pictures, live, which) {
+  const mine = scene.tokens.filter((token) => token.actorId === actor.id && which(token) && token.canUserModify(game.user, "update"));
+  const { updates, others } = follow(mine, pictures, live);
+  if (updates.length) {
+    await scene.updateEmbeddedDocuments("Token", updates, { render: false });
+    for (const { _id, ...changes } of updates) show(scene.tokens.get(_id)?.uuid, false, changes);
+  }
+  return others;
+}
+
+/** The same character elsewhere: its linked tokens on every scene. Tokens that are not linked live on their own. */
+async function bringLinked(actor, pictures, live) {
+  for (const scene of game.scenes) {
+    await bringScene(scene, actor, pictures, live, (token) => token.actorLink).catch((error) => console.warn(`burn-animated-token | The tokens on "${scene.name}" stay as they were:`, error));
+  }
+}
+
+/** After the prototype: the tokens of this actor on the scene that is open now, and the character on the other ones. */
+async function bringAlong(actor, pictures, live) {
+  if (actor.pack || actor.isToken) return;
+  const others = canvas.scene ? await bringScene(canvas.scene, actor, pictures, live, () => true) : [];
+  await bringLinked(actor, pictures, live);
+  if (others.length) ui.notifications.info(game.i18n.format("BLT.Editor.otherLook", { name: actor.name }));
+}
+
+/** After a token: the prototype, or the next token placed from it, on another scene for one, would be still. */
+async function bringBack(token, pictures, live) {
+  const actor = token.baseActor;
+  if (!actor || token.pack) return;
+  const changes = actor.canUserModify(game.user, "update") ? followBack(actor.prototypeToken, pictures, live) : null;
+  if (changes) {
+    await actor.prototypeToken.update(changes, { render: false });
+    show(actor.uuid, true, changes);
+  }
+  if (token.actorLink) await bringLinked(actor, pictures, live);
 }
 
 /** "Bring to Life" under the picture of a token, both on the scene and in the prototype. */
@@ -39,24 +83,17 @@ export function addButton(app, form, refresh) {
     if (missing || !names.length) names.push("ring.subject.texture"); // Foundry looked for the subject itself
     const { prototype } = app.options, owner = prototype ? prototype.parent : app.document;
     const token = prototype ? prototype.parent.prototypeToken : app.document, scale = ring ? token.ring.subject.scale : Math.abs(token.texture.scaleX);
-    Editor.open(src, scale, async (live) => {
+    Editor.open(src, scale, async (live, from) => {
       const now = await current(owner);
       if (!now) {
         ui.notifications.warn(game.i18n.format("BLT.Editor.noToken", { src: plain(live) }));
         return false;
       }
+      const changes = Object.fromEntries(names.map((name) => [name, live])), before = look((prototype ? now.prototypeToken : now)._source);
       // Without redrawing the window: the user may have changed something else in it and not saved yet
-      await (prototype ? now.prototypeToken : now).update(Object.fromEntries(names.map((name) => [name, live])), { render: false });
-      for (const other of foundry.applications.instances.values()) { // it may have been closed and opened again
-        const shown = prototype ? other.options.prototype?.parent : other.document;
-        if (shown?.uuid !== owner.uuid) continue;
-        for (const name of names) {
-          const input = fieldOf(other, name);
-          if (!input) continue;
-          input.value = live;
-          input.dispatchEvent(new Event("change", { bubbles: true }));
-        }
-      }
+      await (prototype ? now.prototypeToken : now).update(changes, { render: false });
+      show(owner.uuid, !!prototype, changes); // it may have been closed and opened again
+      await (prototype ? bringAlong : bringBack)(now, [src, before, from], live).catch((error) => console.warn("burn-animated-token | The other tokens of this character stay as they were:", error)); // this one is saved already
       refresh(live);
     });
   });

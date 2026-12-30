@@ -1,6 +1,7 @@
 import { LiveArt } from "./art.mjs";
 import { LIVE as NAME, plain } from "./files.mjs";
 
+const AGAIN = 2000, AGAIN_AT_MOST = 30000; // ms before the movement is asked for again if the network failed
 const OFFSETS = [0, 0.37, 0.71]; // same characters share up to three copies, out of step with each other
 const MIN_SIDE = 128;
 const SHRINK_AFTER = 2000; // ms a smaller copy must be enough before the picture is made smaller
@@ -230,14 +231,22 @@ export class Stage {
   #invite(src) {
     const cast = { art: null, seats: new Map(), next: 0, slots: new Map(), used: 0, broken: false };
     this.#cast.set(src, cast);
+    this.#ask(src, cast);
+    return cast;
+  }
+
+  /** The network may fail for a moment, most often while a scene is loading: then ask again, less and less often, until the token is gone. */
+  #ask(src, cast, tries = 0) {
+    cast.broken = false;
     LiveArt.load(src.replace(NAME, ".live.json")).then((art) => {
       if (this.#cast.get(src) === cast) cast.art = art;
       else art.destroy();
     }, (error) => {
+      if (this.#cast.get(src) !== cast) return;
       cast.broken = true;
-      console.warn("burn-animated-token | The token stays still:", error.message);
+      if (!tries || !error.lost) console.warn("burn-animated-token | The token stays still:", error.message);
+      if (error.lost) setTimeout(() => { if (this.#cast.get(src) === cast) this.#ask(src, cast, tries + 1); }, Math.min(AGAIN * 2 ** tries, AGAIN_AT_MOST));
     });
-    return cast;
   }
 
   #forget(src) {

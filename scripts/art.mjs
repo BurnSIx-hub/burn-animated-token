@@ -12,6 +12,7 @@ export const GUST = 0.6; // how gusty the wind is until the user changes it, als
 const WIND = [0.41, 0.67, 0.29, 0.53]; // how fast its waves turn. They never meet again, so it does not repeat itself
 const ROUND = 2000; // seconds after which the effects start over: with larger numbers they would begin to tremble
 const AGAIN = 10000; // ms before the pictures of the module are asked for again
+const ANSWER = 30000; // ms the server has to send the movement of a token
 const PATIENCE = 3000; // ms a token waits for the pictures of its ring before it comes to life without them
 export const PACKED = /^data:image\/(png|webp);base64,/; // a picture inside the file: nothing is asked for elsewhere
 const GROWN = 0.6, DETACH = 0.72, GONE = 0.9, START = 0.45; // life of a falling drop, shares of the loop
@@ -78,10 +79,14 @@ export class LiveArt {
   }
 
   /** @param {string} url  Address of the .live.json file */
-  static async load(url) {
-    const response = await fetch(url, { cache: "no-cache" }); // the file changes when the token is edited
-    if (!response.ok) throw new Error(`${url}: ${response.status}`);
-    const data = await response.json();
+  static async load(url) { // an error with `lost` is the network, it is worth asking again
+    let response, text;
+    try {
+      response = await fetch(url, { cache: "no-cache", signal: AbortSignal.timeout(ANSWER) }); // the file changes when the token is edited
+      text = await response.text();
+    } catch (error) { throw Object.assign(new Error(`${url}: ${error.message}`), { lost: true }); }
+    if (!response.ok) throw Object.assign(new Error(`${url}: ${response.status}`), { lost: response.status >= 500 || response.status === 429 });
+    const data = JSON.parse(text);
     if (data?.format !== LiveArt.FORMAT) throw new Error(`${url}: unknown format ${data?.format}`);
     if (!LiveArt.sound(data)) throw new Error(`${url}: the file is damaged`);
     if (!LiveArt.soundEffects(data)) {

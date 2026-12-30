@@ -28,6 +28,8 @@ Two files appear next to the picture: `Name.live.webp` (the picture) and `Name.l
 
 The button is shown to those who are allowed to upload and browse files. To change the movement, press **Bring to Life** again.
 
+A character comes to life everywhere at once. Bring its token on a scene to life, and the prototype comes to life too, so the next token you place already moves. Bring the prototype to life, and so do the tokens of that character on the open scene. Tokens linked to the actor's data come to life on the other scenes as well. All this works for the same picture only. A token with another picture stays as it was: press **Bring to Life** in its own settings.
+
 If you replace the original picture with a new one under the same name and press **Bring to Life** again, the module takes the new picture and keeps the paint. The live copy is saved under a numbered name, for example `Name-2.live.webp`.
 
 ## Head and arms
@@ -69,15 +71,15 @@ Effects are drawn in the token's picture, so they do not light up the scene and 
 
 ## Living ring
 
-Press **Ring** and choose the kind: dawn, gemstones, shards, embers, ice, vine, chains, water, a black hole, eyes of the abyss, treasure of the sea, a sleeping dragon, bones and souls, stained glass, seraph wings, a rune stone or a moonlit forest. The ring appears where Foundry has its own and takes its place, the figure stays in front of it. Drag the ring to move it, pull its outer edge to change the size.
+Press **Ring** and choose the kind: dawn, gemstones, shards, embers, ice, vine, chains, water, a black hole, eyes of the abyss, treasure of the sea, a sleeping dragon, bones and souls, stained glass, seraph wings, a rune stone, a moonlit forest, black roses, a theatre of masks or an infernal gate. The ring appears where Foundry has its own and takes its place, the figure stays in front of it. Drag the ring to move it, pull its outer edge to change the size.
 
 Another **Color** repaints the sky, the gemstones, the runes, the fire, the ice, the chains, the water or the gas around the black hole. Gold stays gold, and on the vine only the leaves change. In the painted rings the light changes its color, wood, stone and bone stay as they are. The arrow button brings the usual colors back. **Background** sets how dark it is inside the ring.
 
 If the usual ring is on, the living one flashes along with it, for example at damage or healing. Its settings do not change. Turn the animation off, and it comes back.
 
-A firebird flies in the stained glass, four guardians hold the rune stone, an owl sits on a branch in the moonlit forest. If you do not want them, clear the checkbox, and the ring stays without them.
+A firebird flies in the stained glass, four guardians hold the rune stone, an owl sits on a branch in the moonlit forest, a hawkmoth comes to the black roses, the masks of the theatre come alive one after another, and demons climb over the infernal gate. If you do not want them, clear the checkbox, and the ring stays without them. The black roses, the theatre and the gate can have scenery behind the figure: select the **Scenery** checkbox.
 
-The pictures for the last eight rings were made with the help of an AI image generator, their movement is the module's own.
+The pictures for the last eleven rings were made with the help of an AI image generator, their movement is the module's own.
 
 ## Wind
 

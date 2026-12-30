@@ -3,7 +3,7 @@ import { EYES, STRANDS, frame } from "./blink.mjs";
 import { EFFECTS, KINDS, colourOf, isEffect } from "./effects.mjs";
 import { FINGERS } from "./fingers.mjs";
 import { LIMBS, PARTS_OF_BODY, isLimb } from "./limbs.mjs";
-import { RINGS, edges, guestOf, ringColour } from "./ring.mjs";
+import { RINGS, edges, guestOf, ringColour, viewOf } from "./ring.mjs";
 import { AREAS, Movement } from "./movement.mjs";
 import { locate, readPicture, save } from "./files.mjs";
 
@@ -40,7 +40,7 @@ export class Editor extends ApplicationV2 {
   /**
    * @param {string} src                         Picture of the token
    * @param {number} scale                      How many times the picture is larger than the frame of the token
-   * @param {(src: string) => Promise} apply     Puts the live picture into the token, gives false if it is gone
+   * @param {(live: string, from?: string) => Promise} apply  Puts the live picture into the token, gives false if it is gone. `from` is the still picture it was made of
    */
   static async open(src, scale, apply) {
     if (Editor.#opening) return;
@@ -312,6 +312,7 @@ export class Editor extends ApplicationV2 {
         <p class="hint">${t({ strand: "strandHint", iris: "irisHint" }[this.#tool] ?? "eyeHint")}</p>`;
     } else if (ring) {
       settings = `${kindOf(RINGS, ring.kind)}${colourIs(ringColour(ring), ring.colour)}${slider("speed", 0.1, 4, 0.05, ring.speed)}${slider("back", 0, 1, 0.05, ring.back)}
+        ${viewOf(ring) === null ? "" : `<label class="checkbox"><input type="checkbox" name="view" ${viewOf(ring) ? "checked" : ""}> ${t("view")}</label>`}
         ${guestOf(ring) === null ? "" : `<label class="checkbox"><input type="checkbox" name="${RINGS[ring.kind].guest}" ${guestOf(ring) ? "checked" : ""}> ${t(RINGS[ring.kind].guest)}</label>`}
         <p class="hint">${t("ringHint")}</p>`;
     } else if (fingers) {
@@ -442,7 +443,7 @@ export class Editor extends ApplicationV2 {
     for (const button of buttons) button.disabled = true;
     try {
       const src = await save(this.place, this.picture, this.movement.toJSON());
-      if (await this.apply(src) !== false) ui.notifications.info(t("saved"));
+      if (await this.apply(src, this.place.saved?.from) !== false) ui.notifications.info(t("saved"));
     } catch (error) {
       console.error("burn-animated-token |", error);
       ui.notifications.error(t("cannotSave", { reason: error.message }));

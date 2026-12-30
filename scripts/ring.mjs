@@ -9,6 +9,9 @@ import { GLASS } from "./glass.mjs";
 import { FOREST } from "./forest.mjs";
 import { RUNES } from "./runes.mjs";
 import { WINGS } from "./wings.mjs";
+import { ROSES } from "./roses.mjs";
+import { MASKS } from "./masks.mjs";
+import { GATE } from "./gate.mjs";
 
 export const TURN = 48; // seconds a ring of ordinary speed takes to come back to where it began
 const OUTER = 0.8, INNER = 0.655; // edges of the ring, shares of half the frame of a token
@@ -16,7 +19,8 @@ const SPAN = 0.9, TEXELS = 1536; // half of what its picture shows, and how many
 
 /** `colour` is only shown to the user: until they pick one, a ring has several of its own. What is `drawn` has no picture of its own.
  * An `uneven` one reaches farther in than the ring of Foundry, by which tokens are cut. A `tall` one has large things there, which must not be chipped beside an arm.
- * A `guest` lives on the ring only while the user wants it: the setting has the same name, and without one it is there. */
+ * A `guest` lives on the ring only while the user wants it: the setting has the same name, and without one it is there.
+ * One with a `view` can have a whole scene behind the figure: beside a small token it is too much, so it is there only when the user asks for it. */
 export const RINGS = {
   dawn: { colour: "#f08c78", icon: "fa-sun" },
   gems: { colour: "#8a7be0", icon: "fa-gem" },
@@ -34,7 +38,10 @@ export const RINGS = {
   glass: { colour: "#5a7fe0", icon: "fa-church", map: true, uneven: true, guest: "bird" },
   wings: { colour: "#ffd98a", icon: "fa-feather", map: true, uneven: true },
   runes: { colour: "#2fd6e0", icon: "fa-monument", map: true, uneven: true, guest: "guards" },
-  forest: { colour: "#8fd6ff", icon: "fa-moon", map: true, uneven: true, guest: "owl" }
+  forest: { colour: "#8fd6ff", icon: "fa-moon", map: true, uneven: true, guest: "owl" },
+  roses: { colour: "#c4162e", icon: "fa-heart", map: true, uneven: true, guest: "moth", view: true },
+  masks: { colour: "#b3202f", icon: "fa-masks-theater", map: true, uneven: true, guest: "faces", view: true },
+  gate: { colour: "#ff661a", icon: "fa-dungeon", map: true, uneven: true, guest: "demons", view: true }
 };
 
 const loading = {};
@@ -62,6 +69,8 @@ export const newRing = ([width, height], scale) => ({
 export const ringColour = ({ kind, colour }) => colour ?? RINGS[kind].colour;
 /** Whether the ring has its guest, null if it never has one. */
 export const guestOf = (ring) => RINGS[ring.kind].guest ? ring[RINGS[ring.kind].guest] !== false : null;
+/** Whether the scene behind the figure is shown, null if the ring has none. */
+export const viewOf = (ring) => RINGS[ring.kind].view ? ring.view === true : null;
 export const edges = ({ size }) => [INNER * size, OUTER * size];
 export const isRing = (ring) => typeof ring?.kind === "string" && Object.hasOwn(RINGS, ring.kind);
 
@@ -69,10 +78,10 @@ const within = (value, least, most) => Number.isFinite(value) && value >= least 
 /** Whether the ring of a .live.json file makes sense: anyone may have edited it. */
 export const sound = (ring) => ring == null || (isRing(ring) && within(ring.speed, 0, 100) && within(ring.back, 0, 1) && within(ring.size, 1, 8192)
   && Array.isArray(ring.at) && ring.at.length === 2 && ring.at.every((v) => within(v, -8192, 8192)) && (ring.colour == null || (typeof ring.colour === "string" && /^#[0-9a-f]{6}$/i.test(ring.colour)))
-  && Object.values(RINGS).every(({ guest }) => ring[guest] == null || typeof ring[guest] === "boolean"));
+  && (ring.view == null || typeof ring.view === "boolean") && Object.values(RINGS).every(({ guest }) => ring[guest] == null || typeof ring[guest] === "boolean"));
 
 const TURNS = 256, ROWS = 24, NEAR = 0.54, STEP = 0.007; // the places where the figure is cut: angles, distances from the middle
-export const blank = () => ({ ringPlace: [-9, -9, 1, 0], ringTone: [1, 1, 1, 0], ringBack: 0, ringGuest: 1, ringFlash: [0, 0, 0, 0], ringCut: new Float32Array(TURNS), ringShut: 0 });
+export const blank = () => ({ ringPlace: [-9, -9, 1, 0], ringTone: [1, 1, 1, 0], ringBack: 0, ringGuest: 1, ringView: 1, ringFlash: [0, 0, 0, 0], ringCut: new Float32Array(TURNS), ringShut: 0 });
 
 /** What the shader needs to know about the ring. The time is added when a frame is drawn. */
 export function tuneRing(ring, uniforms) {
@@ -82,6 +91,7 @@ export function tuneRing(ring, uniforms) {
   uniforms.ringTone = [(n >> 16) / 255, (n >> 8 & 255) / 255, (n & 255) / 255, ring.colour ? 1 : 0];
   uniforms.ringBack = ring.back;
   uniforms.ringGuest = guestOf(ring) === false ? 0 : 1;
+  uniforms.ringView = viewOf(ring) === false ? 0 : 1;
 }
 
 /** Reads a picture at an angle and a distance from the middle of the ring: whether there is something. Sizes are shares of half the frame. */
@@ -200,6 +210,7 @@ uniform vec4 ringPlace; // centre, half of the frame, share of the turn
 uniform vec4 ringTone; // colour, 1 if the user has picked it
 uniform float ringBack;
 uniform float ringGuest; // 0 when the user does not want what lives on the ring
+uniform float ringView; // 1 when they want the scene behind the figure
 uniform vec4 ringFlash; // colour the ring flashes with, how strongly
 uniform sampler2D ringArt, ringMap;
 const float TAU = 6.2831853, INNER = ${INNER}, OUTER = ${OUTER}, MIDDLE = 0.5 * (INNER + OUTER);
@@ -218,6 +229,8 @@ vec3 toned(vec3 c) {
   float most = max(o.r, max(o.g, o.b));
   return most > 1.0 ? mix(o, vec3(l), clamp((most - 1.0) / max(most - l, 0.001), 0.0, 1.0)) : o;
 }
+/** How many times a loop runs. The compiler cannot know it beforehand and does not write the loop out in full: a ring with many petals is built in two seconds and not in seven. */
+int many(int n) { return ringPlace.z > 0.0 ? n : 0; }
 vec4 at_(sampler2D t, vec2 q, float blur) {
   return textureLod(t, q / ${(2 * SPAN).toFixed(1)} + 0.5, max(level + log2(${(TEXELS / 2 / SPAN).toFixed(1)} / ringPlace.z), 0.0) + blur);
 }
@@ -265,6 +278,9 @@ ${GLASS}
 ${WINGS}
 ${RUNES}
 ${FOREST}
+${ROSES}
+${MASKS}
+${GATE}
 #ifdef RING_DAWN
 const vec3 SKY0 = vec3(0.02, 0.025, 0.07), SKY1 = vec3(0.3, 0.17, 0.33);
 vec3 dawn(float w) {
